@@ -54,6 +54,8 @@ Documentation = "https://rmalouf.github.io/polars_corpus/"
 [tool.ruff]
 extend-exclude = ["examples/*.ipynb"]
 force-exclude = true
+# The defaults before ruff 0.17 widened them.
+lint.select = ["E4", "E7", "E9", "F"]
 
 [tool.pyrefly.errors]
 bad-override-mutable-attribute = "ignore"
