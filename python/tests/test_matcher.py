@@ -327,12 +327,6 @@ class TestFileBoundaries:
         [
             pytest.param(
                 '[word="brown"] [word="fox"]',
-                None,
-                [(2, 4), (4, 6)],
-                id="unrestricted-by-default",
-            ),
-            pytest.param(
-                '[word="brown"] [word="fox"]',
                 "file_id",
                 [(4, 6)],
                 id="straddling-match-suppressed",

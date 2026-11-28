@@ -21,7 +21,6 @@ from polars_corpus import (
     zscore,
 )
 from polars_corpus.assoc import _DEFAULT_NAMES, welchs_t_from_stats
-from polars_corpus.utils import output_name
 
 
 def _chisq_ref(f12: int, f1: int, f2: int, n: int, yates: bool = False) -> float:
@@ -35,20 +34,6 @@ def _chisq_ref(f12: int, f1: int, f2: int, n: int, yates: bool = False) -> float
     ]
     c = 0.5 if yates else 0.0
     return sum((abs(o - e) - c) ** 2 / e for o, e in zip(obs, exp))
-
-
-@pytest.mark.parametrize(
-    "expr,expected",
-    [
-        ("a", "a"),
-        (pl.col("a"), "a"),
-        (pl.col("a").str.to_lowercase(), "a"),  # root name survives
-        (pl.col("a").alias("b"), "b"),
-        (pl.Series("a", ["x"]), "a"),  # a Series carries its own name
-    ],
-)
-def test_output_name(expr, expected: str) -> None:
-    assert output_name(expr) == expected
 
 
 def test_crosstab_accepts_series() -> None:
@@ -89,8 +74,9 @@ def test_crosstab_drops_null_values() -> None:
     df = pl.DataFrame({"x": ["A", "A", "B", None, "C"], "y": [1, None, 1, 2, 1]})
 
     result = crosstab(df, "x", "y")
-    assert len(result.filter(pl.col("x").is_null() | pl.col("y").is_null())) == 0
-    assert len(result) > 0
+    # Only the three complete pairs are counted, and against each other alone.
+    assert sorted(result.select("x", "y").iter_rows()) == [("A", 1), ("B", 1), ("C", 1)]
+    assert set(result["freqs"].struct.field("n")) == {3}
 
 
 def test_crosstab_correct_counts() -> None:

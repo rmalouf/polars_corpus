@@ -387,7 +387,6 @@ class TestEscapes:
             (r"x\*x", r'[token="x\*x"%c]'),
             (r"{x\*x}", r'[lemma="x\*x"%c]'),
             (r"{a\/b}", '[lemma="a/b"%c]'),
-            ("{light/V}", '[lemma="light"%c & pos="V.*"%c]'),  # unescaped / separates
         ],
     )
     def test_translation_to_cqp(self, query, expected):

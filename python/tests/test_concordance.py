@@ -632,12 +632,6 @@ class TestAsStr:
         conc = results.concordance("token", window=2)
 
         assert conc.dtypes == [pl.String] * 3
-        assert conc.equals(results.concordance("token", window=2, as_str=True))
-
-    def test_match_and_context_are_joined(self, results):
-        conc = results.concordance("token", window=2, as_str=True)
-
-        assert conc.dtypes == [pl.String] * 3
         assert conc["token_left_context"].to_list() == ["the cat", "the dog"]
         assert conc["token"].to_list() == ["sat", "sat"]
         assert conc["token_right_context"].to_list() == ["on the", "on the"]

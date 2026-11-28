@@ -108,21 +108,28 @@ def test_keywords_indirect_term(method: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "threshold,value,expected",
+    "method,threshold,value,expected",
     [
         # Thresholds are inclusive lower bounds (>=).
-        ("min_target_freq", 0, {"cat", "dog", "fish", "the"}),
-        ("min_target_freq", 2, {"cat", "dog", "the"}),  # fish (freq=1) excluded
-        ("min_target_freq", 3, {"cat", "the"}),  # dog (freq=2) also excluded
-        ("min_target_range", 0, {"cat", "dog", "fish", "the"}),
-        ("min_target_range", 2, {"cat", "the"}),  # dog/fish (range=1) excluded
-        ("min_target_range", 3, {"the"}),  # only "the" reaches range=3
+        ("ll", "min_target_freq", 0, {"cat", "dog", "fish", "the"}),
+        ("ll", "min_target_freq", 2, {"cat", "dog", "the"}),  # fish (freq=1) out
+        ("ll", "min_target_freq", 3, {"cat", "the"}),  # dog (freq=2) also out
+        ("ll", "min_target_range", 0, {"cat", "dog", "fish", "the"}),
+        ("ll", "min_target_range", 2, {"cat", "the"}),  # dog/fish (range=1) out
+        ("ll", "min_target_range", 3, {"the"}),  # only "the" reaches range=3
+        # ttest reports only the words overrepresented in the target, so "the"
+        # is absent throughout; the thresholds cut that set down further.
+        ("ttest", "min_target_freq", 0, {"cat", "dog", "fish"}),
+        ("ttest", "min_target_freq", 2, {"cat", "dog"}),
+        ("ttest", "min_target_freq", 3, {"cat"}),
+        ("ttest", "min_target_range", 2, {"cat"}),
+        ("ttest", "min_target_range", 3, set()),
     ],
 )
 def test_keywords_frequency_thresholds(
-    threshold: str, value: int, expected: set[str]
+    method: str, threshold: str, value: int, expected: set[str]
 ) -> None:
-    result = keywords(TARGET, REFERENCE, pl.col("norm"), "ll", **{threshold: value})
+    result = keywords(TARGET, REFERENCE, pl.col("norm"), method, **{threshold: value})
     assert set(result["norm"]) == expected
 
 
@@ -142,25 +149,6 @@ def test_keywords_smp_k(k: int | None, match: str) -> None:
 def test_keywords_k_ignored_by_other_methods() -> None:
     with pytest.warns(UserWarning, match="only used when method='smp'"):
         keywords(TARGET, REFERENCE, pl.col("norm"), "ll", k=1)
-
-
-@pytest.mark.parametrize(
-    "threshold,value,expected",
-    [
-        # ttest reports only the words overrepresented in the target, so "the"
-        # is absent throughout; the thresholds cut that set down further.
-        ("min_target_freq", 0, {"cat", "dog", "fish"}),
-        ("min_target_freq", 2, {"cat", "dog"}),  # fish (freq=1) excluded
-        ("min_target_freq", 3, {"cat"}),  # dog (freq=2) also excluded
-        ("min_target_range", 2, {"cat"}),  # dog/fish (range=1) excluded
-        ("min_target_range", 3, set()),  # only "the" reaches range=3, and it is not key
-    ],
-)
-def test_keywords_ttest_frequency_thresholds(
-    threshold: str, value: int, expected: set[str]
-) -> None:
-    result = keywords(TARGET, REFERENCE, pl.col("norm"), "ttest", **{threshold: value})
-    assert set(result["norm"]) == expected
 
 
 def test_keywords_ttest_thresholds_keep_statistics() -> None:

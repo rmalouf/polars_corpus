@@ -12,6 +12,7 @@ from polars_corpus.utils import (
     check_measures,
     collect_like,
     is_letters,
+    output_name,
     proportion,
 )
 
@@ -140,6 +141,20 @@ def test_check_expr_rejects_expressions_naming_other_than_one_column(
         ValueError, match=f"term must identify a single column.*{match}"
     ):
         check_expr(CORPUS, expr, param="term")
+
+
+@pytest.mark.parametrize(
+    "expr,expected",
+    [
+        ("a", "a"),
+        (pl.col("a"), "a"),
+        (pl.col("a").str.to_lowercase(), "a"),  # root name survives
+        (pl.col("a").alias("b"), "b"),
+        (pl.Series("a", ["x"]), "a"),  # a Series carries its own name
+    ],
+)
+def test_output_name(expr, expected: str) -> None:
+    assert output_name(expr) == expected
 
 
 @pytest.mark.parametrize("expr", ["token", pl.col("token")])

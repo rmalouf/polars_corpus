@@ -48,8 +48,8 @@ def test_concordance_matches_eager(query, chunk_tokens):
     assert isinstance(lazy, LazySearchResults)
     assert len(lazy) == len(eager)
     assert lazy.variables == eager.variables
-    assert lazy.concordance("token", window=3, metadata="file_id").equals(
-        eager.concordance("token", window=3, metadata="file_id")
+    assert lazy.concordance("token", window=3, metadata="file_id", as_str=False).equals(
+        eager.concordance("token", window=3, metadata="file_id", as_str=False)
     )
 
 
@@ -57,10 +57,10 @@ def test_concordance_matches_eager(query, chunk_tokens):
 def test_as_str_concordance_matches_eager(chunk_tokens):
     """Joining happens after the chunks are stitched back together."""
     eager, lazy = eager_and_lazy('[token="fox"]', chunk_tokens)
-    conc = lazy.concordance("token", window=3, as_str=True)
+    conc = lazy.concordance("token", window=3)
 
     assert conc["token"].dtype == pl.String
-    assert conc.equals(eager.concordance("token", window=3, as_str=True))
+    assert conc.equals(eager.concordance("token", window=3))
 
 
 @pytest.mark.parametrize("chunk_tokens", CHUNK_SIZES)
@@ -199,8 +199,8 @@ def test_simple_query_language():
     )
     results = search(df.lazy(), "the _JJ", file_id_column="file_id")
 
-    assert len(results) == 2
-    assert results._query == "the _JJ"
+    # Reported under the query as written, not its CQP translation.
+    assert repr(results) == "LazySearchResults<'the _JJ'; 2 matches>"
 
 
 def test_lazyframe_namespace():

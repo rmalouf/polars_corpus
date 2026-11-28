@@ -123,10 +123,11 @@ def test_namespace_matches_the_function() -> None:
 
 
 @pytest.mark.parametrize(
-    "kwargs", [{}, {"file_id_column": None}], ids=["absent", "declined"]
+    "df,kwargs",
+    [(CORPUS.drop("file_id"), {}), (CORPUS, {"file_id_column": None})],
+    ids=["absent", "declined"],
 )
-def test_no_range_column_without_file_ids(kwargs: dict) -> None:
-    df = CORPUS.drop("file_id") if not kwargs else CORPUS
+def test_no_range_column_without_file_ids(df: pl.DataFrame, kwargs: dict) -> None:
     result = frequency_list(df, "token", **kwargs)
 
     assert result.columns == ["token", "freq", "rate"]
