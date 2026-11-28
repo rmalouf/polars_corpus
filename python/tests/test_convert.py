@@ -10,7 +10,7 @@ from nltk.corpus.reader import (
     WordListCorpusReader,
 )
 from nltk.tokenize import LineTokenizer
-from polars_corpus.convert import convert_bnc, from_nltk
+from polars_corpus.convert import convert_bnc, from_nltk, from_spacy
 
 # from_nltk emits a column only where the reader supplies one, so what a case
 # has to vary is the reader's interface, not the text. Only the categorized
@@ -100,6 +100,68 @@ def test_unsupported_reader(root):
     """A reader with no words() interface cannot be converted."""
     with pytest.raises(AttributeError):
         from_nltk(CorpusReader(root, r".*\.txt"))
+
+
+# Docs are built by hand on a blank pipeline, so no spaCy model is needed. What
+# a case varies is which annotations the doc carries.
+SPACY_WORDS = ["The", "cats", "sat", ".", "Hi", "."]
+SPACY_ANNOTATIONS = {
+    "lemmas": ["the", "cat", "sit", ".", "hi", "."],
+    "pos": ["DET", "NOUN", "VERB", "PUNCT", "INTJ", "PUNCT"],
+    "tags": ["DT", "NNS", "VBD", ".", "UH", "."],
+    "sent_starts": [True, False, False, False, True, False],
+}
+
+
+def _doc(annotations):
+    spacy = pytest.importorskip("spacy")
+    from spacy.tokens import Doc
+
+    return Doc(
+        spacy.blank("en").vocab,
+        words=SPACY_WORDS,
+        **{k: SPACY_ANNOTATIONS[k] for k in annotations},
+    )
+
+
+@pytest.mark.parametrize(
+    "annotations,columns,row",
+    [
+        (
+            SPACY_ANNOTATIONS,
+            ["token", "lemma", "pos", "tag", "sentence_tag"],
+            ("cats", "cat", "NOUN", "NNS", "I"),
+        ),
+        (["pos"], ["token", "pos"], ("cats", "NOUN")),
+        (["sent_starts"], ["token", "sentence_tag"], ("cats", "I")),
+        ([], ["token"], ("cats",)),
+    ],
+)
+def test_from_spacy(annotations, columns, row):
+    c = from_spacy(_doc(annotations))
+    assert c.columns == columns
+    assert c.height == len(SPACY_WORDS)
+    assert c.row(1) == row
+    if "sentence_tag" in columns:
+        assert c["sentence_tag"].to_list() == ["B", "I", "I", "I", "B", "I"]
+
+
+@pytest.mark.parametrize(
+    "file_ids,expected", [(None, [0, 1]), (["a.txt", "b.txt"], ["a.txt", "b.txt"])]
+)
+def test_from_spacy_many(file_ids, expected):
+    c = from_spacy(iter([_doc(["pos"]), _doc([])]), file_ids=file_ids)
+    assert c.columns == ["token", "pos", "file_id"]
+    assert c["file_id"].unique(maintain_order=True).to_list() == expected
+    # The second doc has no POS, which leaves its rows null rather than empty.
+    assert c["pos"].null_count() == len(SPACY_WORDS)
+
+
+@pytest.mark.parametrize("docs,file_ids", [([], None), (2, ["a.txt"])])
+def test_from_spacy_bad_input(docs, file_ids):
+    docs = [_doc([])] * docs if docs else docs
+    with pytest.raises(ValueError):
+        from_spacy(docs, file_ids=file_ids)
 
 
 # Two BNC texts cut down to the elements convert_bnc reads: the header's text

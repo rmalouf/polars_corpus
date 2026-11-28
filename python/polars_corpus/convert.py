@@ -5,8 +5,9 @@ from __future__ import annotations
 import importlib.util
 import multiprocessing
 from collections import defaultdict
+from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
-from itertools import chain
+from itertools import chain, count
 from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generator, Optional, Union, cast
@@ -16,8 +17,9 @@ import polars as pl
 if TYPE_CHECKING:
     import pyarrow.parquet as pq
     from nltk.corpus.reader.api import CategorizedCorpusReader, CorpusReader
+    from spacy.tokens import Doc
 
-__all__ = ["from_nltk", "convert_bnc"]
+__all__ = ["from_nltk", "from_spacy", "convert_bnc"]
 
 PathType = Union[str, PathLike[str]]
 
@@ -116,6 +118,88 @@ def _convert_token(tokens: list[Any]) -> Generator[dict[str, str]]:
         else:
             token_dict["token"] = token
         yield token_dict
+
+
+# column -> (the annotation spaCy reports it under, the token attribute)
+SPACY_ATTRS = {
+    "lemma": ("LEMMA", "lemma_"),
+    "pos": ("POS", "pos_"),
+    "tag": ("TAG", "tag_"),
+}
+
+
+def from_spacy(
+    docs: Doc | Iterable[Doc], file_ids: Iterable[Any] | None = None
+) -> pl.DataFrame:
+    """
+    Read spaCy documents into a Polars DataFrame, one row per token.
+
+    The columns returned depend on what the pipeline annotated: a pipeline
+    without a lemmatizer gives no `lemma` column, one without a parser or
+    sentencizer no `sentence_tag` column, and so on.
+
+    Parameters
+    ----------
+    docs : Doc or iterable of Doc
+        One parsed document, or many, e.g. `nlp.pipe(texts)`, which parses
+        them in batches and is much faster than calling `nlp` on each.
+    file_ids : iterable, optional
+        A name for each document in `docs`, in order. Without it, documents
+        are numbered from 0.
+
+    Returns
+    -------
+    pl.DataFrame
+        One row per token, in document order, with as many of these columns
+        as the documents carry:
+
+        - `token` : the word itself
+        - `lemma` : its lemma
+        - `pos` : its Universal Dependencies part-of-speech tag, e.g. "NOUN"
+        - `tag` : its fine-grained, language-specific tag, e.g. "NNS"
+        - `sentence_tag` : "B" on the first token of each sentence and "I" on
+          the rest
+        - `file_id` : the document the token came from, if `docs` is an
+          iterable rather than a single Doc
+
+    Raises
+    ------
+    ValueError
+        If `docs` is empty, or `file_ids` is not the same length as `docs`.
+
+    Examples
+    --------
+    >>> import spacy
+    >>> import polars_corpus as plc
+    >>> nlp = spacy.load("en_core_web_sm")
+    >>> plc.from_spacy(nlp("The cats sat on the mat."))
+    >>> texts = {"a.txt": "Colorless green ideas.", "b.txt": "They sleep."}
+    >>> corpus = plc.from_spacy(nlp.pipe(texts.values()), file_ids=texts.keys())
+    """
+    from spacy.tokens import Doc
+
+    if isinstance(docs, Doc):
+        return _spacy_doc(docs)
+    ids = count() if file_ids is None else file_ids
+    frames = [
+        _spacy_doc(doc).with_columns(file_id=pl.lit(file_id))
+        for file_id, doc in zip(ids, docs, strict=file_ids is not None)
+    ]
+    if not frames:
+        raise ValueError("from_spacy needs at least one document")
+    return pl.concat(frames, how="diagonal")
+
+
+def _spacy_doc(doc: Doc) -> pl.DataFrame:
+    """One document's tokens and whatever annotation it carries."""
+    columns = {"token": [t.text for t in doc]}
+    for column, (annotation, attr) in SPACY_ATTRS.items():
+        if doc.has_annotation(annotation):
+            columns[column] = [getattr(t, attr) for t in doc]
+    # A parser sets sentence boundaries too, which has_annotation accounts for.
+    if doc.has_annotation("SENT_START"):
+        columns["sentence_tag"] = ["B" if t.is_sent_start else "I" for t in doc]
+    return pl.DataFrame(columns, schema=dict.fromkeys(columns, pl.String))
 
 
 # The BNC XML edition is at
