@@ -27,7 +27,7 @@ def results():
 
 @pytest.fixture
 def conc(results):
-    return results.concordance("token", window=3)
+    return results.concordance("token", window=3, as_str=False)
 
 
 class TestColumn:
@@ -41,18 +41,28 @@ class TestColumn:
 
     def test_metadata_is_not_the_matched_column(self, results):
         """Metadata columns are scalars; the matched ones hold lists."""
-        with_meta = results.concordance("token", window=3, metadata="file_id")
+        with_meta = results.concordance(
+            "token", window=3, metadata="file_id", as_str=False
+        )
 
         assert ConcordanceWidget(with_meta).column == "token"
 
     def test_first_of_several_matched_columns(self, results):
-        both = results.concordance(["token", "pos"], window=3)
+        both = results.concordance(["token", "pos"], window=3, as_str=False)
 
         assert ConcordanceWidget(both).column == "token"
 
-    def test_no_matched_column(self):
-        with pytest.raises(ValueError, match="none of the columns"):
-            ConcordanceWidget(pl.DataFrame({"file_id": ["a"]}))
+    @pytest.mark.parametrize(
+        "df",
+        [
+            pl.DataFrame({"file_id": ["a"]}),
+            pl.DataFrame({"token": ["cat"], "token_left_context": ["the"]}),
+        ],
+        ids=["no-tokens", "joined"],
+    )
+    def test_no_matched_column(self, df):
+        with pytest.raises(ValueError, match="as_str=False"):
+            ConcordanceWidget(df)
 
     def test_missing_named_column(self, conc):
         with pytest.raises(ValueError, match="no column 'nope'"):
@@ -71,7 +81,7 @@ class TestContext:
         }
 
     def test_without_context(self, results):
-        widget = ConcordanceWidget(results.concordance("token"))
+        widget = ConcordanceWidget(results.concordance("token", as_str=False))
 
         assert not widget.has_context
         assert widget.widget.page_data[0] == {"match": "cat"}
@@ -138,7 +148,7 @@ class TestSort:
         assert widget.df["token"].to_list() == [["dog"], ["cat"]]
 
     def test_left_context_sorts_from_the_match_outwards(self, results):
-        widget = ConcordanceWidget(results.concordance("token", window=3))
+        widget = ConcordanceWidget(results.concordance("token", window=3, as_str=False))
         widget.widget.sort_column = "left"
 
         # "... the cat" before "... the dog" -- read right to left, they only

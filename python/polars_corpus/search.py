@@ -229,16 +229,16 @@ class _SearchResultsBase:
         chunk_column: Optional[str] = None,
         metadata: Optional[str | list[str]] = None,
         bindings: bool | str | list[str] = True,
-        as_str: bool = False,
+        as_str: bool = True,
     ) -> pl.DataFrame:
         """
         Lay the matches out as a KWIC (keyword in context) concordance.
 
         Returns one row per match. The matched words go in a column named
         after `expr`, the words before them in `{expr}_left_context`, and the
-        words after them in `{expr}_right_context`. All three hold a list of
-        tokens rather than a joined string, so they can be filtered and
-        aggregated like any other list column.
+        words after them in `{expr}_right_context`. Each holds the words
+        joined into one string, ready to read or write out; pass
+        `as_str=False` to keep them as lists, to filter, sort or aggregate on.
 
         Parameters
         ----------
@@ -266,11 +266,12 @@ class _SearchResultsBase:
             own. True takes all of them, which does nothing if the query
             captured none. False takes none. A name, or a list of names, takes
             just those. See `variables` for what a query captured.
-        as_str : bool, default False
+        as_str : bool, default True
             Join each list of words into one space-separated string, so that
             the match, its context and each binding come back as a String
             column. A column holding anything but a list of strings is left as
-            it is, so a struct of token and tag stays a list.
+            it is, so a struct of token and tag stays a list. False keeps every
+            column a list.
 
         Returns
         -------
@@ -279,18 +280,18 @@ class _SearchResultsBase:
             corpus order, unless `sample` or `shuffle` has reordered them. For
             each column `expr` names:
 
-            - `{column}` : the matched words, as a list
+            - `{column}` : the matched words
             - `{column}_left_context` : the words before the match, left out
               when `window` is 0 and no `chunk_column` is given
             - `{column}_right_context` : the words after the match, left out
               under the same condition
             - `{column}_{name}` : the words captured by each `$name:`
 
-            Each name in `metadata` adds one more column, holding a single
-            value rather than a list.
+            Each name in `metadata` adds one more column, holding its value
+            at the match.
 
-            With `as_str=True` each of those list columns holds one
-            space-separated string instead.
+            Each of the word columns holds one space-separated string, or a
+            list of words with `as_str=False`.
 
         Raises
         ------
@@ -315,14 +316,14 @@ class _SearchResultsBase:
         token, as an optional one can, and a null where the match went down a
         branch of the query that never bound it at all.
 
-        The list form is what `kwic` and the `view` widget read, so joining is
-        the last step. Sorting needs the lists and writing a file needs the
-        strings, so a sort followed by an export ends in a join `as_str` comes
-        too early to supply:
+        `kwic` and the `view` widget read the list form, so they need
+        `as_str=False`. Sorting needs the lists and writing a file needs the
+        strings, so a sort followed by an export joins the lists itself, last:
 
         ```python
         import polars.selectors as cs
 
+        conc = results.concordance("token", window=5, as_str=False)
         conc.sort(plc.kwic("L1")).with_columns(
             cs.by_dtype(pl.List(pl.String)).list.join(" ")
         )
@@ -344,7 +345,10 @@ class _SearchResultsBase:
         >>> results.concordance("token", bindings="adj")  # Just the one
 
         >>> # One string per column, ready to write out:
-        >>> results.concordance("token", window=5, as_str=True).write_csv("hits.csv")
+        >>> results.concordance("token", window=5).write_csv("hits.csv")
+        >>> # Lists of words, to compute on:
+        >>> conc = results.concordance("token", window=5, as_str=False)
+        >>> conc.filter(pl.col("token_left_context").list.contains("not"))
         """
         if bindings is True:
             names = list(self.variables)
@@ -402,6 +406,7 @@ class _SearchResultsBase:
             chunk_column=chunk_column,
             metadata=file_id_column,
             bindings=False,
+            as_str=False,
         )
 
         left_context = pl.col(f"{name}_left_context")
@@ -726,6 +731,7 @@ class _SearchResultsBase:
             chunk_column=chunk_column,
             metadata=metadata,
             bindings=False,
+            as_str=False,
         )
         ConcordanceWidget(conc, page_size=page_size).show()
 
@@ -928,6 +934,7 @@ class _SearchResultsBase:
             chunk_column=chunk_column,
             metadata=metadata,
             bindings=False,
+            as_str=False,
         )
         parts = [
             column
@@ -1329,7 +1336,7 @@ def concordance(
     chunk_column: Optional[str] = None,
     metadata: Optional[str | list[str]] = None,
     bindings: bool | str | list[str] = True,
-    as_str: bool = False,
+    as_str: bool = True,
 ) -> pl.DataFrame:
     """
     Lay the matches out as a KWIC (keyword in context) concordance.
@@ -1356,16 +1363,17 @@ def concordance(
         Which of the query's `$name:` captures to give a column of their own.
         True takes all of them, False none, and a name or list of names takes
         just those.
-    as_str : bool, default False
+    as_str : bool, default True
         Join each list of words into one space-separated string. A column
-        holding anything but a list of strings is left as it is.
+        holding anything but a list of strings is left as it is. False keeps
+        every column a list.
 
     Returns
     -------
     pl.DataFrame
         One row per match, in the order the results hold them, laid out as
-        `SearchResults.concordance` describes. With `as_str=True` each of its
-        list columns holds one space-separated string instead.
+        `SearchResults.concordance` describes, its word columns joined into
+        strings unless `as_str=False`.
 
     See Also
     --------
@@ -1374,9 +1382,9 @@ def concordance(
 
     Examples
     --------
-    >>> conc = concordance(results, "token", window=5)
-    >>> conc = concordance(results, "token", chunk_column="sentence_tag")
-    >>> concordance(results, "token", window=5, as_str=True).write_csv("hits.csv")
+    >>> concordance(results, "token", window=5).write_csv("hits.csv")
+    >>> concordance(results, "token", chunk_column="sentence_tag")
+    >>> concordance(results, "token", window=5, as_str=False)  # Lists of words
     """
     return search_results.concordance(
         expr, window, chunk_column, metadata, bindings, as_str
@@ -1484,12 +1492,12 @@ def kwic(position: str | int, column: str = "token") -> pl.Expr:
     Sorting is case-sensitive, so "The" sorts apart from "the". Fold the case
     where that is not wanted: `plc.kwic("L1").str.to_lowercase()`.
 
-    `kwic` reads the list columns a concordance holds, so it is used before
-    `as_str=True`, not after.
+    `kwic` reads list columns, so the concordance must be built with
+    `as_str=False`.
 
     Examples
     --------
-    >>> conc = results.concordance("token", window=5)
+    >>> conc = results.concordance("token", window=5, as_str=False)
     >>> conc.sort(plc.kwic("L1"), plc.kwic("L2"))  # The classic KWIC sort
     >>> conc.group_by(plc.kwic("R1")).len()  # What follows the node
     >>> conc.sort(plc.kwic("L1").str.to_lowercase(), nulls_last=True)

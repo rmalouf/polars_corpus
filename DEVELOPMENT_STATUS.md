@@ -47,8 +47,9 @@ pages.
    `kwic()` returns the expression for a context position -- `"L1"`, `"node"`,
    `"R2"`, or the signed integer CQP writes it as -- so the classic sort is
    `conc.sort(kwic("L1"), kwic("L2"))` and the same expression groups and
-   filters; `as_str=True` joins the list columns into the strings `write_csv`
-   and `great_tables` accept. `distribution(by=...)` gives hits per category
+   filters. Concordances come back as the strings `write_csv` and
+   `great_tables` accept; `as_str=False` keeps the list columns `kwic()` and the
+   widget read. `distribution(by=...)` gives hits per category
    of a metadata column, normalized per `basis` words, with a row for every
    category including those with no hits.
 3. **Frequency lists** — `frequency_list()` gives one row per type: its count,
@@ -134,8 +135,8 @@ Decisions already made, recorded here so they are not re-proposed as gaps.
   costs the caller `.explode().unnest()` at every call site, runs twice as slow
   at 20M rows, and has no frame to check column names against. `by=` can still
   come back later without changing the frame form.
-- **An HTML export for concordances.** After `as_str=True` it is `conc.style`
-  from `great_tables`.
+- **An HTML export for concordances.** A concordance is already strings, so it
+  is `conc.style` from `great_tables`.
 - **`logdice` for keyness.** Here `f2` is the size of the target corpus rather
   than a second word's frequency, so `2 f12 / (f1 + f2)` is dominated by `f2`
   and reduces to a monotone function of relative frequency.
@@ -160,8 +161,8 @@ Decisions already made, recorded here so they are not re-proposed as gaps.
    pushes and pops `(cursor, pc)` tasks that all share one binding stack -- so a
    `*` or `?` binding that matched no token reports an empty span or no binding
    at all depending on the order the branches were tried
-   (test_matcher.py's `star-zero-match-empty-span`); `concordance()` shows the
-   two as a null and an empty list. The fix is probably to record the stack's
+   (test_matcher.py's `star-zero-match-empty-span`); `concordance(as_str=False)`
+   shows the two as a null and an empty list. The fix is probably to record the stack's
    depth with each task and truncate back to it when the task resumes.
 5. **`{lemma/CLASS}_TAG` drops the class.** A Simple query giving both a
    simplified POS class and an explicit tag keeps the `_TAG` and discards the

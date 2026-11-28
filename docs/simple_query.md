@@ -514,11 +514,11 @@ conc.columns
 #  'token_det', 'token_adj', 'token_noun']
 ```
 
-Each holds the tokens the variable captured, so the usual list expressions
-group and count them:
+Each holds the tokens the variable captured, joined into one string, so
+grouping on it counts them:
 
 ```python
-conc.group_by(pl.col("token_adj").list.join(" ")).len().sort("len", descending=True)
+conc.group_by("token_adj").len().sort("len", descending=True)
 ```
 
 `bindings=` chooses which to include -- a name, a list of names, or `False`
@@ -529,7 +529,7 @@ results.concordance("token", window=5, bindings="noun")
 ```
 
 A variable is null on the lines whose match never bound it, as an optional
-subpattern's can be, and an empty list where it matched no token at all.
+subpattern's can be, and an empty string where it matched no token at all.
 
 ---
 

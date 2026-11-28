@@ -345,4 +345,4 @@ def test_scan_text_corpus_is_searchable(tmp_path):
 
     assert len(results) == 2
     conc = results.concordance("token", metadata="file_id")
-    assert conc["token"].to_list() == [["quick", "fox"], ["lazy", "dog"]]
+    assert conc["token"].to_list() == ["quick fox", "lazy dog"]

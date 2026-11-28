@@ -29,7 +29,7 @@ class TestWindow:
     """The context a window asks for, and what the corpus can give it"""
 
     def test_context_columns(self, results):
-        conc = results.concordance("token", window=2)
+        conc = results.concordance("token", window=2, as_str=False)
 
         assert conc.columns == [
             "token_left_context",
@@ -45,7 +45,7 @@ class TestWindow:
 
     @pytest.mark.parametrize("kwargs", [{}, {"window": 0}], ids=["default", "zero"])
     def test_no_context_by_default(self, results, kwargs):
-        conc = results.concordance("token", **kwargs)
+        conc = results.concordance("token", **kwargs, as_str=False)
 
         assert conc.columns == ["token"]
         assert conc["token"].to_list() == [["sat"], ["sat"]]
@@ -53,7 +53,7 @@ class TestWindow:
     def test_window_truncated_at_the_corpus_edges(self):
         df = corpus(token="the cat sat")
         results = search_results(df, "", [Match(Span(0, 1), {}), Match(Span(2, 3), {})])
-        conc = results.concordance("token", window=5)
+        conc = results.concordance("token", window=5, as_str=False)
 
         # Neither context is padded out to the five tokens asked for.
         assert conc["token_left_context"].to_list() == [[], ["the", "cat"]]
@@ -65,7 +65,7 @@ class TestWindow:
             {"token": ["a", "b", "c", "d"], "file_id": ["1", "1", "2", "2"]}
         )
         results = search_results(df, "", [Match(Span(2, 3), {})])
-        conc = results.concordance("token", window=2)
+        conc = results.concordance("token", window=2, as_str=False)
 
         assert conc["token_left_context"].to_list() == [["a", "b"]]
 
@@ -77,7 +77,7 @@ class TestWindow:
         results = search_results(
             df, "", [Match(Span(2, 3), {})], file_id_column="file_id"
         )
-        conc = results.concordance("token", window=2)
+        conc = results.concordance("token", window=2, as_str=False)
 
         # Neither into the file before nor into the (resumed id) file after.
         assert conc["token_left_context"].to_list() == [[]]
@@ -95,7 +95,7 @@ class TestWindow:
         results = search_results(
             df, "", [Match(Span(2, 3), {})], file_id_column="file_id"
         )
-        conc = results.concordance("token", chunk_column="chunks")
+        conc = results.concordance("token", chunk_column="chunks", as_str=False)
 
         assert conc["token_left_context"].to_list() == [[]]
         assert conc["token_right_context"].to_list() == [["d"]]
@@ -108,7 +108,7 @@ class TestWindow:
     def test_several_columns(self):
         df = corpus(token="the cat sat", pos="DT NN VB")
         results = search_results(df, "", [Match(Span(1, 2), {})])
-        conc = results.concordance(["token", "pos"], window=1)
+        conc = results.concordance(["token", "pos"], window=1, as_str=False)
 
         assert conc.columns == [
             "token_left_context",
@@ -132,14 +132,14 @@ class TestChunkColumn:
 
     def test_context_reaches_the_chunk_edges(self, chunked):
         results = search_results(chunked, "", [Match(Span(2, 3), {})])
-        conc = results.concordance("token", chunk_column="chunks")
+        conc = results.concordance("token", chunk_column="chunks", as_str=False)
 
         assert conc["token_left_context"].to_list() == [["the", "cat"]]
         assert conc["token_right_context"].to_list() == [["."]]
 
     def test_context_stops_at_the_next_chunk(self, chunked):
         results = search_results(chunked, "", [Match(Span(6, 7), {})])
-        conc = results.concordance("token", chunk_column="chunks")
+        conc = results.concordance("token", chunk_column="chunks", as_str=False)
 
         # The second sentence only, not back over the first.
         assert conc["token_left_context"].to_list() == [["the", "dog"]]
@@ -147,14 +147,14 @@ class TestChunkColumn:
     def test_match_at_the_start_of_the_corpus(self, chunked):
         """A corpus-initial match has nothing to its left."""
         results = search_results(chunked, "", [Match(Span(0, 1), {})])
-        conc = results.concordance("token", chunk_column="chunks")
+        conc = results.concordance("token", chunk_column="chunks", as_str=False)
 
         assert conc["token_left_context"].to_list() == [[]]
         assert conc["token_right_context"].to_list() == [["cat", "sat", "."]]
 
     def test_match_at_the_end_of_the_corpus(self, chunked):
         results = search_results(chunked, "", [Match(Span(7, 8), {})])
-        conc = results.concordance("token", chunk_column="chunks")
+        conc = results.concordance("token", chunk_column="chunks", as_str=False)
 
         assert conc["token_right_context"].to_list() == [[]]
 
@@ -167,7 +167,7 @@ class TestChunkColumn:
             }
         )
         results = search_results(df, "", [Match(Span(3, 4), {})])
-        conc = results.concordance("token", chunk_column="chunks")
+        conc = results.concordance("token", chunk_column="chunks", as_str=False)
 
         assert conc["token_left_context"].to_list() == [["b", "c"]]
 
@@ -178,7 +178,7 @@ class TestChunkColumn:
         """A dictionary-encoded tag column holds the same tags."""
         df = chunked.with_columns(pl.col("chunks").cast(dtype))
         results = search_results(df, "", [Match(Span(2, 3), {})])
-        conc = results.concordance("token", chunk_column="chunks")
+        conc = results.concordance("token", chunk_column="chunks", as_str=False)
 
         assert conc["token_left_context"].to_list() == [["the", "cat"]]
 
@@ -191,7 +191,9 @@ class TestChunkColumn:
 
     def test_window_is_ignored(self, chunked):
         results = search_results(chunked, "", [Match(Span(2, 3), {})])
-        conc = results.concordance("token", chunk_column="chunks", window=1)
+        conc = results.concordance(
+            "token", chunk_column="chunks", window=1, as_str=False
+        )
 
         assert conc["token_left_context"].to_list() == [["the", "cat"]]
 
@@ -211,7 +213,7 @@ class TestBindings:
         )
 
     def test_a_column_per_variable(self, bound):
-        conc = bound.concordance("token", window=1)
+        conc = bound.concordance("token", window=1, as_str=False)
 
         # The bound columns follow the match and its context, so the matched
         # column is still the first list column the widget finds.
@@ -229,7 +231,7 @@ class TestBindings:
         assert bound.variables == ["adj", "noun"]
 
     def test_every_expr_column_is_bound(self, bound):
-        conc = bound.concordance(["token", "pos"])
+        conc = bound.concordance(["token", "pos"], as_str=False)
 
         assert conc.columns == [
             "token",
@@ -244,7 +246,7 @@ class TestBindings:
     def test_bindings_reach_the_chunk_concordance(self, bound):
         df = bound._df.with_columns(chunks=pl.lit("I"))
         chunked = search_results(df, "", bound.matches, bound.variables)
-        conc = chunked.concordance("token", chunk_column="chunks")
+        conc = chunked.concordance("token", chunk_column="chunks", as_str=False)
 
         assert conc["token_adj"].to_list() == [["big"], ["old"]]
 
@@ -274,7 +276,7 @@ class TestBindings:
         """A branch of the query that never bound the name leaves a null."""
         df = corpus(token="the dog and the big cat", pos="DT NN CC DT JJ NN")
         results = plc.search_cqp(df, '[pos="DT"] ($mods: [pos="JJ"]+)? [pos="NN"]')
-        conc = results.concordance("token")
+        conc = results.concordance("token", as_str=False)
 
         assert conc["token_mods"].to_list() == [None, ["big"]]
 
@@ -285,7 +287,10 @@ class TestBindings:
             df, "", [Match(Span(0, 2), {"x": Span(0, 0)}), Match(Span(2, 3), {})]
         )
 
-        assert results.concordance("token")["token_x"].to_list() == [[], None]
+        assert results.concordance("token", as_str=False)["token_x"].to_list() == [
+            [],
+            None,
+        ]
 
     @pytest.mark.parametrize(
         "method,args", [("head", (1,)), ("sample", (1,)), ("shuffle", ())]
@@ -549,7 +554,7 @@ class TestKwic:
 
     @pytest.fixture
     def conc(self, results):
-        return results.concordance("token", window=2)
+        return results.concordance("token", window=2, as_str=False)
 
     @pytest.mark.parametrize(
         "text,number,expected",
@@ -575,28 +580,28 @@ class TestKwic:
 
     def test_beyond_the_window_is_null(self, results):
         """The window took one word; the second is not there to read."""
-        conc = results.concordance("token", window=1)
+        conc = results.concordance("token", window=1, as_str=False)
 
         assert conc.select(plc.kwic("L2")).to_series().to_list() == [None, None]
 
     def test_beyond_the_corpus_edge_is_null(self):
         df = corpus(token="the cat sat")
         edge = search_results(df, "", [Match(Span(0, 1), {})])
-        conc = edge.concordance("token", window=2)
+        conc = edge.concordance("token", window=2, as_str=False)
 
         assert conc.select(plc.kwic("L1"), plc.kwic("R1")).row(0) == (None, "cat")
 
     def test_node_joins_a_multi_token_match(self):
         df = corpus(token=TOKENS)
         two = search_results(df, "", [Match(Span(2, 4), {})])
-        conc = two.concordance("token", window=1)
+        conc = two.concordance("token", window=1, as_str=False)
 
         assert conc.select(plc.kwic("node")).item() == "sat on"
 
     def test_column_names_the_trio_to_read(self):
         df = corpus(token="the cat sat", pos="DT NN VB")
         tagged = search_results(df, "", [Match(Span(2, 3), {})])
-        conc = tagged.concordance(["token", "pos"], window=1)
+        conc = tagged.concordance(["token", "pos"], window=1, as_str=False)
 
         assert conc.select(plc.kwic("L1", column="pos")).item() == "NN"
         assert conc.select(plc.kwic("node", column="pos")).item() == "VB"
@@ -623,11 +628,11 @@ class TestKwic:
 class TestAsStr:
     """The list columns joined into one string apiece"""
 
-    def test_lists_by_default(self, results):
+    def test_strings_by_default(self, results):
         conc = results.concordance("token", window=2)
 
-        assert conc.dtypes == [pl.List(pl.String)] * 3
-        assert conc.equals(results.concordance("token", window=2, as_str=False))
+        assert conc.dtypes == [pl.String] * 3
+        assert conc.equals(results.concordance("token", window=2, as_str=True))
 
     def test_match_and_context_are_joined(self, results):
         conc = results.concordance("token", window=2, as_str=True)
@@ -694,10 +699,10 @@ class TestAsStr:
     "name,kwargs",
     [
         ("concordance", {"window": 2}),
-        ("concordance", {"window": 2, "as_str": True}),
+        ("concordance", {"window": 2, "as_str": False}),
         ("collocates", {"window": 2, "min_freq": 1}),
     ],
-    ids=["concordance", "concordance-as-str", "collocates"],
+    ids=["concordance", "concordance-lists", "collocates"],
 )
 def test_the_free_function_is_the_method(results, name, kwargs):
     """Each free function forwards to the method of the same name."""

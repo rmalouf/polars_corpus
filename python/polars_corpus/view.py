@@ -58,7 +58,8 @@ class ConcordanceWidget:
 
     Examples
     --------
-    >>> conc = plc.search(corpus, "_AJ0").concordance("token", window=5)
+    >>> results = plc.search(corpus, "_AJ0")
+    >>> conc = results.concordance("token", window=5, as_str=False)
     >>> ConcordanceWidget(conc, page_size=50).show()
     """
 
@@ -82,8 +83,9 @@ class ConcordanceWidget:
             ]
             if not candidates:
                 raise ValueError(
-                    f"none of the columns {', '.join(df.columns)} hold matched "
-                    f"tokens; pass column= to name the one to show"
+                    f"none of the columns {', '.join(df.columns)} hold lists of "
+                    "matched tokens; build the concordance with as_str=False, "
+                    "or pass column= to name the one to show"
                 )
             column = candidates[0]
         elif column not in df.columns:
