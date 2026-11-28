@@ -25,12 +25,16 @@ from .assoc import (
     zscore,
 )
 from .utils import (
+    AUTO,
+    DEFAULT_FILE_ID,
+    FileIdColumn,
     as_corpus,
     as_expr,
     check_columns,
-    check_measure,
     check_expr,
+    check_measure,
     collect_like,
+    resolve_file_id,
 )
 
 __all__ = [
@@ -70,7 +74,7 @@ def keywords(
     min_target_freq: int = 0,
     min_target_range: int = 0,
     k: Optional[float] = None,
-    file_id_column: str = "file_id",
+    file_id_column: FileIdColumn = AUTO,
 ) -> T_Frame:
     """
     Identify keywords by comparing frequencies in a target corpus against a reference corpus.
@@ -120,9 +124,11 @@ def keywords(
         Constant added to both frequencies in Kilgarriff's simple maths
         parameter. Larger values favor more frequent words. Required when
         `method` is 'smp'; ignored, with a warning, otherwise.
-    file_id_column : str, default "file_id"
-        Column holding file ids, used for range counts and for the
-        per-file relative frequencies underlying 'ttest'.
+    file_id_column : str, optional
+        Column holding file ids. 'ttest' needs it in both corpora, for its
+        per-file relative frequencies; `min_target_range` needs it in the
+        target. Otherwise it only adds `target_range`, and None leaves that
+        out. By default, "file_id" is used when the corpus has such a column.
 
     Returns
     -------
@@ -137,7 +143,8 @@ def keywords(
           word's frequency in the target corpus, `f1` its frequency in both
           corpora together, `f2` the size of the target corpus and `n` the
           size of both together
-        - `target_range` : files of the target corpus the word occurs in
+        - `target_range` : files of the target corpus the word occurs in,
+          absent when there is no file id column
         - one column named for the measure
 
         'ttest' returns the words more frequent in the target, ranked by
@@ -151,7 +158,8 @@ def keywords(
     ------
     ValueError
         If `target` or `reference` is not a Polars DataFrame or LazyFrame, is
-        empty, or is missing a column `keywords` needs; if `expr` is not a
+        empty, or is missing a column `keywords` needs; if `method` is 'ttest'
+        or `min_target_range` is set with no file id column; if `expr` is not a
         column name or expression; if `method` is not one of the measures
         listed above or a function; if a measure of your own returns something
         that is not an expression, or has no name to give its column; or if
@@ -159,7 +167,8 @@ def keywords(
 
     Notes
     -----
-    Rows holding a null in either `expr` or `file_id_column` are dropped.
+    Rows holding a null in either `expr` or a `file_id_column` that is read
+    are dropped.
 
     'bic' and 'chisq' are unsigned, so a word much rarer in the target corpus
     than in the reference ranks alongside one much commoner. Every other
@@ -213,30 +222,55 @@ def keywords(
     target_lf = as_corpus(target, "target corpus")
     reference_lf = as_corpus(reference, "reference corpus")
 
+    parts = (("target", target_lf), ("reference", reference_lf))
+    if method == "ttest":
+        if file_id_column is None:
+            raise ValueError(
+                "method 'ttest' compares per-file frequencies, so it needs a "
+                "file_id_column"
+            )
+        if file_id_column is AUTO:
+            file_id_column = DEFAULT_FILE_ID
+        for part, corpus in parts:
+            check_columns(
+                corpus, [file_id_column], f"{part} corpus", param="file_id_column"
+            )
+    else:
+        file_id_column = resolve_file_id(target_lf, file_id_column, "target corpus")
+        if min_target_range and file_id_column is None:
+            raise ValueError(
+                "min_target_range counts the files a word occurs in, but the "
+                "target corpus has no file ids to count. Use file_id_column= to "
+                "point at them."
+            )
+
     selected = []
-    for part, corpus in (("target", target_lf), ("reference", reference_lf)):
-        check_columns(
-            corpus, [file_id_column], f"{part} corpus", param="file_id_column"
-        )
+    for part, corpus in parts:
         check_expr(corpus, keyword_expr, f"{part} corpus")
-        rows = corpus.select(keyword_expr, file_id_column).drop_nulls()
+        columns = [keyword_expr]
+        # Only 'ttest' reads the reference corpus's file ids.
+        if file_id_column is not None and (method == "ttest" or part == "target"):
+            columns.append(pl.col(file_id_column))
+        rows = corpus.select(columns).drop_nulls()
         selected.append(rows.with_columns(pl.lit(part).alias(PART_FIELD)))
-    combined = pl.concat(selected)
+    combined = pl.concat(selected, how="diagonal")
 
     keyword_name = combined.collect_schema().names()[0]
 
     if method == "ttest":
+        assert file_id_column is not None
         result = _keywords_ttest(
             combined, keyword_name, min_target_freq, min_target_range, file_id_column
         )
     else:
         freq_table = crosstab(combined, keyword_name, PART_FIELD)
-        target_range = (
-            combined.filter(pl.col(PART_FIELD) == "target")
-            .group_by(keyword_name)
-            .agg(pl.col(file_id_column).n_unique().alias("target_range"))
-        )
-        freq_table = freq_table.join(target_range, on=keyword_name, how="left")
+        if file_id_column is not None:
+            target_range = (
+                combined.filter(pl.col(PART_FIELD) == "target")
+                .group_by(keyword_name)
+                .agg(pl.col(file_id_column).n_unique().alias("target_range"))
+            )
+            freq_table = freq_table.join(target_range, on=keyword_name, how="left")
         result = _keywords_assoc(
             freq_table, method, min_target_freq, min_target_range, k
         )
@@ -271,12 +305,11 @@ def _keywords_assoc(
     else:
         assoc_expr = _apply_measure(method, f12, f1, f2, n)
 
+    filters = [f12 >= min_target_freq, pl.col(PART_FIELD) == "target"]
+    if min_target_range:
+        filters.append(pl.col("target_range") >= min_target_range)
     result = (
-        freq_table.filter(
-            f12 >= min_target_freq,
-            pl.col("target_range") >= min_target_range,
-            pl.col(PART_FIELD) == "target",
-        )
+        freq_table.filter(filters)
         .with_columns(assoc_expr)
         .select(pl.exclude(PART_FIELD))
         .sort(by=assoc_expr.meta.output_name(), descending=True)
@@ -289,7 +322,7 @@ def _keywords_ttest(
     expr_name: str,
     min_target_freq: int,
     min_target_range: int,
-    file_id_column: str = "file_id",
+    file_id_column: str,
 ) -> pl.LazyFrame:
     """Rank keywords by Welch's t-test on per-file relative frequencies.
 

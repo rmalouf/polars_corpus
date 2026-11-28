@@ -121,18 +121,20 @@ def check_columns(
 
 
 def resolve_file_id(
-    frame: pl.DataFrame | pl.LazyFrame, file_id_column: FileIdColumn
+    frame: pl.DataFrame | pl.LazyFrame,
+    file_id_column: FileIdColumn,
+    name: str = "corpus",
 ) -> Optional[str]:
     """Settle `file_id_column` against `frame`, resolving AUTO.
 
-    A column named explicitly must be in `frame`.
+    A column named explicitly must be in `frame`; `name` is used in the error.
     """
     if file_id_column is AUTO:
         if DEFAULT_FILE_ID in frame.collect_schema().names():
             return DEFAULT_FILE_ID
         return None
     if file_id_column is not None:
-        check_columns(frame, [file_id_column], param="file_id_column")
+        check_columns(frame, [file_id_column], name, param="file_id_column")
     return file_id_column
 
 

@@ -253,8 +253,10 @@ def test_keywords_drops_null_terms(method: str, part: str) -> None:
     assert_frame_equal(expected, got, check_row_order=False)
 
 
-@pytest.mark.parametrize("method", ["ll", "ttest"])
-@pytest.mark.parametrize("part", ["target", "reference"])
+# Only 'ttest' reads the reference corpus's file ids.
+@pytest.mark.parametrize(
+    "method,part", [("ll", "target"), ("ttest", "target"), ("ttest", "reference")]
+)
 def test_keywords_drops_null_file_ids(method: str, part: str) -> None:
     # A token with no file id is in no document, so it must not add a document
     # of its own to the counts `min_target_range` and 'ttest' work from.
@@ -381,9 +383,54 @@ def test_keywords_missing_term_column(missing: str) -> None:
         keywords(frames["target"], frames["reference"], "norm", "ll")
 
 
-def test_keywords_missing_file_id_column() -> None:
-    with pytest.raises(ValueError, match="Use file_id_column= to point at"):
-        keywords(TARGET.drop("file_id"), REFERENCE, pl.col("norm"), "ll")
+@pytest.mark.parametrize(
+    "target,reference,method,kwargs,match",
+    [
+        (TARGET.drop("file_id"), REFERENCE, "ttest", {}, "the target corpus has no"),
+        (TARGET, REFERENCE.drop("file_id"), "ttest", {}, "the reference corpus has"),
+        (TARGET, REFERENCE, "ttest", {"file_id_column": None}, "needs a file_id"),
+        (TARGET, REFERENCE, "ll", {"file_id_column": "text_id"}, "no column 'text_id'"),
+        (
+            TARGET.drop("file_id"),
+            REFERENCE,
+            "ll",
+            {"min_target_range": 2},
+            "no file ids to count",
+        ),
+    ],
+)
+def test_keywords_missing_file_id_column(
+    target: pl.DataFrame,
+    reference: pl.DataFrame,
+    method: str,
+    kwargs: dict,
+    match: str,
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        keywords(target, reference, pl.col("norm"), method, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "target,reference,kwargs",
+    [
+        (TARGET.drop("file_id"), REFERENCE.drop("file_id"), {}),
+        (TARGET, REFERENCE, {"file_id_column": None}),
+    ],
+)
+def test_keywords_without_file_ids(
+    target: pl.DataFrame, reference: pl.DataFrame, kwargs: dict
+) -> None:
+    # Only 'ttest' and `min_target_range` need file ids; without them the
+    # measure is unchanged and `target_range` is left out.
+    expected = keywords(TARGET, REFERENCE, pl.col("norm"), "ll").drop("target_range")
+    got = keywords(target, reference, pl.col("norm"), "ll", **kwargs)
+    assert_frame_equal(expected, got, check_row_order=False)
+
+
+def test_keywords_reference_needs_no_file_ids() -> None:
+    expected = keywords(TARGET, REFERENCE, pl.col("norm"), "ll")
+    got = keywords(TARGET, REFERENCE.drop("file_id"), pl.col("norm"), "ll")
+    assert_frame_equal(expected, got, check_row_order=False)
 
 
 def test_keywords_ignores_other_columns() -> None:
