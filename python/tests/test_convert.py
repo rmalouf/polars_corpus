@@ -159,6 +159,7 @@ def test_from_spacy_many(file_ids, expected):
 
 @pytest.mark.parametrize("docs,file_ids", [([], None), (2, ["a.txt"])])
 def test_from_spacy_bad_input(docs, file_ids):
+    pytest.importorskip("spacy")  # the empty case builds no doc to skip on
     docs = [_doc([])] * docs if docs else docs
     with pytest.raises(ValueError):
         from_spacy(docs, file_ids=file_ids)
