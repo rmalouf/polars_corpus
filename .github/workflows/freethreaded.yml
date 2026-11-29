@@ -1,0 +1,49 @@
+name: Free-threaded
+
+# Slow: the dependencies have no free-threaded wheels and are built from
+# source, so this runs only on request.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  UV_PYTHON: '3.15t'
+
+jobs:
+  python:
+    name: Python 3.15t on Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-3.15t
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+          cache-suffix: test-3.15t
+          python-version: '3.15t'
+      - name: Build extension and install dependencies
+        run: >
+          uv sync --group dev --extra examples
+          --config-settings-package 'polars-corpus:build-args=--profile dev-fast'
+      # An extension module that doesn't declare itself free-threading safe
+      # quietly turns the GIL back on at import.
+      - name: Check the GIL stays off
+        run: >
+          uv run --no-sync python -c
+          "import sys, polars_corpus; assert not sys._is_gil_enabled(), 'GIL re-enabled on import'"
+      - name: Cache nltk data
+        uses: actions/cache@v6
+        with:
+          path: ~/nltk_data
+          key: nltk-${{ runner.os }}-${{ hashFiles('.github/workflows/freethreaded.yml') }}
+      - name: Download nltk corpora
+        run: >
+          uv run --no-sync python -m nltk.downloader brown
+      - name: Run Python tests
+        run: uv run --no-sync pytest
