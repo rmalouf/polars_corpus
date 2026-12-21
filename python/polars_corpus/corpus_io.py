@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from itertools import islice
 from os import PathLike
-from typing import Generator, Iterator, Optional, Union
+from typing import Generator, Iterable, Iterator, Optional, Union
 
 import polars as pl
 from polars.io.plugins import register_io_source
@@ -22,68 +22,49 @@ BATCH_SIZE = 10000
 
 
 class CorpusReader:
-    """Read a list of corpus files into a frame, one row per token.
+    """Read corpus file(s) into a frame, one row per token.
 
-    A subclass supplies either `read_file`, which turns one file into rows, or
-    `read_frames`, when the format is parsed in Rust. This class adds the file
-    id to each row and holds the eager and lazy entry points, none of which
-    depend on the file format.
-
-    The paths are listed at construction, so a generator can be passed and the
-    files still re-read on every collect.
+    Subclasses must supply either `read_file` or, when the format is parsed
+    in Rust, `read_frames`.
     """
 
-    def __init__(self, corpus_files: Iterator[PathType]):
-        self._corpus_files = list(corpus_files)
+    def __init__(self, corpus_files: PathType | Iterable[PathType]):
+        if isinstance(corpus_files, (str, bytes, PathLike)):
+            self._corpus_files = [corpus_files]
+        else:
+            self._corpus_files = list(corpus_files)
 
     def schema(self) -> pl.Schema:
-        """The columns a file of this format yields, in order."""
+        """The columns that a corpus file of this format yields, in order."""
         raise NotImplementedError()
 
     def read_file(self, path: PathType) -> Generator[dict[str, str]]:
-        """Yield one row per token in `path`, in `schema` order less `file_id`,
-        which `read_files` fills in.
+        """Yield one row per token in `path`, in `schema` order. The `file_id`
+        column gets filled in by `read_files`.
         """
         raise NotImplementedError()
 
     def read_files(self) -> Generator[dict[str, str]]:
-        """Yield the rows of every corpus file, each carrying its file id."""
+        """Yield the rows of every corpus file, each with its file id."""
         for file in self._corpus_files:
-            # The full path rather than the basename, so two corpus files of
-            # the same name in different directories stay distinct.
             file_id = os.fsdecode(file)
             for row in self.read_file(file):
                 row["file_id"] = file_id
                 yield row
 
     def read_frames(self, batch_size: int = BATCH_SIZE) -> Generator[pl.DataFrame]:
-        """Yield the corpus as frames of at most `batch_size` rows.
-
-        The default builds them from `read_file`'s rows; a format parsed in
-        Rust overrides this and never goes through rows at all. Either way a
-        batch is parsed only once it is asked for.
-        """
+        """Yield the corpus as frames of at most `batch_size` rows."""
         rows = self.read_files()
         while batch := list(islice(rows, batch_size)):
             yield pl.from_records(batch, schema=self.schema(), orient="row")
 
     def read_corpus(self) -> pl.DataFrame:
-        """Read every corpus file into one DataFrame.
-
-        The declared schema leads the concat, so a corpus holding no tokens
-        still comes back with its columns.
-        """
+        """Read entire corpus into a DataFrame."""
         frames = [pl.DataFrame(schema=self.schema()), *self.read_frames()]
         return pl.concat(frames, rechunk=True)
 
     def scan_corpus(self) -> pl.LazyFrame:
         """Register the reader as a Polars IO source, and hand back a LazyFrame.
-
-        The schema is declared here rather than read off the rows, because the
-        engine needs it before any file is opened. Batches are produced as the
-        engine asks for them. The columns it selects and the filter it pushes
-        down are applied to each batch, so a query over a corpus too large to
-        hold never holds it.
 
         Based on https://docs.pola.rs/user-guide/plugins/io_plugins/#writing-the-source
         """
@@ -95,8 +76,6 @@ class CorpusReader:
             batch_size: Optional[int],
         ) -> Iterator[pl.DataFrame]:
             batch_size = batch_size or BATCH_SIZE
-            # A row limit caps the batch too, so a `head` of a huge corpus
-            # parses the rows it wants and stops rather than a whole batch.
             if n_rows is not None:
                 batch_size = min(batch_size, n_rows)
 
@@ -155,28 +134,27 @@ class TextCorpusReader(CorpusReader):
                     bos = False
 
 
-def read_text_corpus(corpus_files: Iterator[PathType]) -> pl.DataFrame:
+def read_text_corpus(corpus_files: PathType | Iterable[PathType]) -> pl.DataFrame:
     """
     Read tagged text files into a DataFrame, one row per token.
 
     Each line of a file is one sentence, and each whitespace-separated token on
-    it is a word and its tag joined by "/", e.g., `quick/JJ`. The split is at
+    it is a word and its tag joined by "/", e.g., `quick/JJ`. Splits token at
     the last "/", so `and/or/CC` reads as the word `and/or` with the tag `CC`.
     Blank lines are skipped.
 
     Parameters
     ----------
-    corpus_files : iterable of str or Path
-        Paths of the files to read, e.g. `Path("corpus").glob("*.txt")`.
+    corpus_files : str or Path or iterable of str or Path
+        Path(s) of the file(s) to read.
 
     Returns
     -------
     DataFrame
         One row per token, with columns `token`, `pos`, `sentence_tag` and
-        `file_id`. The files come in the order given, and the tokens of a file
-        in the order they appear in it. `sentence_tag` is "B" on the first
-        token of a sentence and "I" on the rest. `file_id` holds the path the
-        token was read from.
+        `file_id`. The files appear in named order. `sentence_tag` is "B" on
+        the first token of a sentence and "I" on the rest. `file_id` holds the
+        path the token was read from.
 
     Raises
     ------
@@ -192,7 +170,6 @@ def read_text_corpus(corpus_files: Iterator[PathType]) -> pl.DataFrame:
     See Also
     --------
     scan_text_corpus : Read the same files a batch at a time, as a LazyFrame.
-    chunk_id : Number the sentences that `sentence_tag` marks out.
 
     Examples
     --------
@@ -206,28 +183,27 @@ def read_text_corpus(corpus_files: Iterator[PathType]) -> pl.DataFrame:
     return TextCorpusReader(corpus_files).read_corpus()
 
 
-def scan_text_corpus(corpus_files: Iterator[PathType]) -> pl.LazyFrame:
+def scan_text_corpus(corpus_files: PathType | Iterable[PathType]) -> pl.LazyFrame:
     """
-    Scan tagged text files as a LazyFrame, a batch of tokens at a time.
+    Scan tagged text files as a LazyFrame, one batch of tokens at a time.
 
     Each line of a file is one sentence, and each whitespace-separated token on
-    it is a word and its tag joined by "/", e.g., `quick/JJ`. The split is at
+    it is a word and its tag joined by "/", e.g., `quick/JJ`. Splits token at
     the last "/", so `and/or/CC` reads as the word `and/or` with the tag `CC`.
     Blank lines are skipped.
 
     Parameters
     ----------
-    corpus_files : iterable of str or Path
-        Paths of the files to read, e.g. `Path("corpus").glob("*.txt")`.
+    corpus_files : str or Path or iterable of str or Path
+        Path(s) of the file(s) to read.
 
     Returns
     -------
     LazyFrame
         One row per token, with columns `token`, `pos`, `sentence_tag` and
-        `file_id`. The files come in the order given, and the tokens of a file
-        in the order they appear in it. `sentence_tag` is "B" on the first
-        token of a sentence and "I" on the rest. `file_id` holds the path the
-        token was read from.
+        `file_id`. The files appear in named order. `sentence_tag` is "B" on
+        the first token of a sentence and "I" on the rest. `file_id` holds the
+        path the token was read from.
 
     Raises
     ------
@@ -258,14 +234,8 @@ def scan_text_corpus(corpus_files: Iterator[PathType]) -> pl.LazyFrame:
 
 
 class WlpCorpusReader(CorpusReader):
-    """Read COCA/COHA `.wlp` files: a "##" line naming a text, then one token
-    to a line as word, lemma and tag, tab-separated.
-
-    The texts a file holds name themselves, so `file_id` comes from the "##"
-    lines rather than the path. Parsing is done in Rust, a batch of tokens at
-    a time, so `read_file` is unused. A gzip- or zstd-compressed file is
-    decoded as it is read, recognized by its leading bytes rather than its
-    name.
+    """Read COCA-style `.wlp` files: a "##" line naming a text, then one token
+    to a line as tab-separated word, lemma and tag.
     """
 
     def schema(self) -> pl.Schema:
@@ -283,22 +253,22 @@ class WlpCorpusReader(CorpusReader):
             yield from WlpFileReader(os.fsdecode(path), batch_size)
 
 
-def read_wlp_corpus(corpus_files: Iterator[PathType]) -> pl.DataFrame:
+def read_wlp_corpus(corpus_files: PathType | Iterable[PathType]) -> pl.DataFrame:
     """
-    Read COCA/COHA `.wlp` files into a DataFrame, one row per token.
+    Read COCA-style `.wlp` files: a "##" line naming a text, then one token
+    to a line as tab-separated word, lemma and tag.
 
     Parameters
     ----------
-    corpus_files : iterable of str or Path
-        Paths of the files to read.
+    corpus_files : str or Path or iterable of str or Path
+        Path(s) of the file(s) to read.
 
     Returns
     -------
     DataFrame
         One row per token, with columns `token`, `lemma`, `pos` and `file_id`.
-        The files come in the order given, and the tokens of a file in the
-        order they appear in it. `file_id` holds the text id from the "##"
-        line the token falls under.
+        `file_id` holds the id of the text the token belongs to, as given on the
+        "##" line that begins the text, not the path of the file.
 
     Raises
     ------
@@ -330,36 +300,33 @@ def read_wlp_corpus(corpus_files: Iterator[PathType]) -> pl.DataFrame:
     return WlpCorpusReader(corpus_files).read_corpus()
 
 
-def scan_wlp_corpus(corpus_files: Iterator[PathType]) -> pl.LazyFrame:
+def scan_wlp_corpus(corpus_files: PathType | Iterable[PathType]) -> pl.LazyFrame:
     """
-    Scan COCA/COHA `.wlp` files as a LazyFrame, a batch of tokens at a time.
+    Scan COCA-style `.wlp` files as a LazyFrame, one batch of tokens at a time.
 
     Parameters
     ----------
-    corpus_files : iterable of str or Path
-        Paths of the files to read.
+    corpus_files : str or Path or iterable of str or Path
+        Path(s) of the file(s) to read.
 
     Returns
     -------
     LazyFrame
         One row per token, with columns `token`, `lemma`, `pos` and `file_id`.
-        The files come in the order given, and the tokens of a file in the
-        order they appear in it. `file_id` holds the text id from the "##"
-        line the token falls under.
+        `file_id` holds the id of the text the token belongs to, as given on the
+        "##" line that begins the text, not the path of the file.
 
     Raises
     ------
     polars.exceptions.ComputeError
         On collecting, if a file does not exist, cannot be read or decoded, or
-        holds a line that is not three tab-separated fields. The
-        `FileNotFoundError`, `OSError` or `ValueError` behind it is named in
-        the message, along with the file and the line number.
+        holds a line that is not three tab-separated fields.
 
     Notes
     -----
     Automatically decompresses gzip- or zstd-compressed files as they are read.
 
-    Invalid UTF-8 bytes are replaced with U+FFFD.
+    Invalid UTF-8 bytes are replaced with � (U+FFFD).
 
     See Also
     --------

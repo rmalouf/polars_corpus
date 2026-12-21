@@ -1,5 +1,9 @@
+import os
+from pathlib import Path
+
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 from polars_corpus import read_text_corpus, scan_text_corpus
 
 SAMPLE = """The/DT quick/JJ brown/NN fox/NN
@@ -26,6 +30,13 @@ def test_read_text_corpus(load, sample_file):
     assert df.filter(pl.col("sentence_tag") == "B").height == 3
     # Every token carries the path it was read from.
     assert set(df["file_id"]) == {str(sample_file)}
+
+
+@pytest.mark.parametrize("as_type", [str, os.fsencode, Path])
+def test_single_path_reads_as_a_list_of_one(as_type, sample_file):
+    assert_frame_equal(
+        read_text_corpus(as_type(sample_file)), read_text_corpus([sample_file])
+    )
 
 
 def test_token_tag_parsing(sample_file):
