@@ -11,7 +11,6 @@ from polars_corpus import (
     loglik,
     logratio,
     mi3,
-    minsens,
     oddsratio,
     pctdiff,
     pmi,
@@ -20,7 +19,7 @@ from polars_corpus import (
     welchs_t,
     zscore,
 )
-from polars_corpus.assoc import _DEFAULT_NAMES, welchs_t_from_stats
+from polars_corpus.assoc import FREQS, MEASURES, welchs_t_from_stats
 
 
 def _chisq_ref(f12: int, f1: int, f2: int, n: int, yates: bool = False) -> float:
@@ -149,10 +148,15 @@ CONTINGENCY = {
 }
 
 
+def as_table(counts: dict, dtype: pl.DataType = pl.Int64) -> pl.DataFrame:
+    """The counts as columns, and packed into the `freqs` struct the measures read."""
+    return pl.DataFrame(counts).cast(dtype).with_columns(freqs=pl.struct(FREQS))
+
+
 @pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt32])
 def test_loglik(dtype: pl.DataType) -> None:
-    table = pl.DataFrame(CONTINGENCY).cast(dtype)
-    result = table.with_columns(LL=loglik("f12", "f1", "f2", "n"))
+    table = as_table(CONTINGENCY, dtype)
+    result = table.with_columns(LL=loglik())
 
     assert all(math.isfinite(v) for v in result["LL"])
     # Perfect independence is exactly zero.
@@ -173,19 +177,19 @@ def test_loglik(dtype: pl.DataType) -> None:
 # The collocation measures, each beside the formula it is meant to compute.
 COLLOCATION_MEASURES = {
     "mi3": (
-        mi3("f12", "f1", "f2", "n"),
+        mi3(),
         lambda f12, f1, f2, n: math.log(f12**3 * n / (f1 * f2)),
     ),
     "logdice": (
-        logdice("f12", "f1", "f2", "n"),
+        logdice(),
         lambda f12, f1, f2, n: 14 + math.log2(2 * f12 / (f1 + f2)),
     ),
     "tscore": (
-        tscore("f12", "f1", "f2", "n"),
+        tscore(),
         lambda f12, f1, f2, n: (f12 - f1 * f2 / n) / math.sqrt(f12),
     ),
     "zscore": (
-        zscore("f12", "f1", "f2", "n"),
+        zscore(),
         lambda f12, f1, f2, n: (f12 - f1 * f2 / n) / math.sqrt(f1 * f2 / n),
     ),
 }
@@ -197,18 +201,18 @@ COLLOCATION_MEASURES = {
 )
 def test_collocation_measures(measure: pl.Expr, reference, dtype: pl.DataType) -> None:
     # f12=0 has no logarithm and no t-score, so leave it to the null tests.
-    table = pl.DataFrame(CONTINGENCY).filter(pl.col("f12") > 0).cast(dtype)
+    table = as_table(CONTINGENCY, dtype).filter(pl.col("f12") > 0)
     result = table.with_columns(value=measure)
 
-    expected = [reference(**row) for row in table.iter_rows(named=True)]
+    expected = [reference(*row) for row in table.select(FREQS).iter_rows()]
     assert result["value"].to_list() == pytest.approx(expected)
 
 
 def test_mi3_sits_above_pmi() -> None:
     # MI3 is PMI plus 2 log f12, on the same natural-log scale.
-    table = pl.DataFrame(CONTINGENCY).filter(pl.col("f12") > 0)
+    table = as_table(CONTINGENCY).filter(pl.col("f12") > 0)
     result = table.select(
-        gap=mi3("f12", "f1", "f2", "n") - pmi("f12", "f1", "f2", "n"),
+        gap=mi3() - pmi(),
         expected=2 * pl.col("f12").log(),
     )
     assert result["gap"].to_list() == pytest.approx(result["expected"].to_list())
@@ -216,8 +220,8 @@ def test_mi3_sits_above_pmi() -> None:
 
 def test_logdice_tops_out_at_fourteen() -> None:
     # Every occurrence of each word is an occurrence of the pair.
-    table = pl.DataFrame({"f12": [8], "f1": [8], "f2": [8], "n": [100]})
-    assert table.select(logdice("f12", "f1", "f2", "n")).item() == pytest.approx(14.0)
+    table = as_table({"f12": [8], "f1": [8], "f2": [8], "n": [100]})
+    assert table.select(logdice()).item() == pytest.approx(14.0)
 
 
 # The keyness measures read the margins as `crosstab(word, corpus_part)` lays
@@ -254,9 +258,9 @@ def _pctdiff_ref(f12: int, f1: int, f2: int, n: int) -> float:
 
 # The keyness effect sizes, each beside the formula it is meant to compute.
 KEYNESS_MEASURES = {
-    "logratio": (logratio("f12", "f1", "f2", "n"), _logratio_ref),
-    "pctdiff": (pctdiff("f12", "f1", "f2", "n"), _pctdiff_ref),
-    "oddsratio": (oddsratio("f12", "f1", "f2", "n"), _oddsratio_ref),
+    "logratio": (logratio(), _logratio_ref),
+    "pctdiff": (pctdiff(), _pctdiff_ref),
+    "oddsratio": (oddsratio(), _oddsratio_ref),
 }
 
 
@@ -267,10 +271,10 @@ KEYNESS_MEASURES = {
 def test_keyness_measures(measure: pl.Expr, reference, dtype: pl.DataType) -> None:
     # f12=0 stays in: the discount is what these measures have instead of a
     # zero cell, so it is part of the formula rather than an edge case.
-    table = pl.DataFrame(CONTINGENCY).cast(dtype)
+    table = as_table(CONTINGENCY, dtype)
     result = table.with_columns(value=measure)
 
-    expected = [reference(**row) for row in table.iter_rows(named=True)]
+    expected = [reference(*row) for row in table.select(FREQS).iter_rows()]
     assert result["value"].to_list() == pytest.approx(expected)
 
 
@@ -281,27 +285,27 @@ def test_keyness_measures(measure: pl.Expr, reference, dtype: pl.DataType) -> No
 )
 def test_keyness_measures_at_independence(measure, at_independence: float) -> None:
     # f12=6 of CONTINGENCY: the word is equally common in both corpora.
-    table = pl.DataFrame({"f12": [6], "f1": [12], "f2": [10], "n": [20]})
-    value = table.select(measure("f12", "f1", "f2", "n")).item()
+    table = as_table({"f12": [6], "f1": [12], "f2": [10], "n": [20]})
+    value = table.select(measure()).item()
     assert value == pytest.approx(at_independence)
 
 
 def test_pctdiff_rescales_logratio() -> None:
     # %DIFF and log ratio are one ranking on two scales.
-    table = pl.DataFrame(CONTINGENCY)
+    table = as_table(CONTINGENCY)
     result = table.select(
-        got=pctdiff("f12", "f1", "f2", "n"),
-        expected=100 * ((2 ** logratio("f12", "f1", "f2", "n")) - 1),
+        got=pctdiff(),
+        expected=100 * ((2 ** logratio()) - 1),
     )
     assert result["got"].to_list() == pytest.approx(result["expected"].to_list())
 
 
 def test_oddsratio_ignores_which_margin_is_the_corpus() -> None:
     # Unlike log ratio, the odds ratio is symmetric in its two margins.
-    table = pl.DataFrame(CONTINGENCY)
+    table = as_table(CONTINGENCY)
     result = table.select(
-        got=oddsratio("f12", "f1", "f2", "n"),
-        swapped=oddsratio("f12", "f2", "f1", "n"),
+        got=oddsratio(),
+        swapped=oddsratio(pl.struct(f12="f12", f1="f2", f2="f1", n="n")),
     )
     assert result["got"].to_list() == pytest.approx(result["swapped"].to_list())
 
@@ -310,18 +314,18 @@ def test_oddsratio_ignores_which_margin_is_the_corpus() -> None:
 def test_discount_keeps_an_empty_reference_finite(measure) -> None:
     # A word every occurrence of which is in the target corpus: the reference
     # frequency is 0, which is a ratio only the discount can rescue.
-    table = pl.DataFrame({"f12": [3], "f1": [3], "f2": [9], "n": [16]})
-    assert math.isfinite(table.select(measure("f12", "f1", "f2", "n")).item())
-    assert math.isinf(table.select(measure("f12", "f1", "f2", "n", discount=0)).item())
+    table = as_table({"f12": [3], "f1": [3], "f2": [9], "n": [16]})
+    assert math.isfinite(table.select(measure()).item())
+    assert math.isinf(table.select(measure(discount=0)).item())
 
 
 def test_bic_penalizes_loglik_by_corpus_size() -> None:
-    table = pl.DataFrame(CONTINGENCY)
+    table = as_table(CONTINGENCY)
     result = table.select(
-        got=bic("f12", "f1", "f2", "n"),
+        got=bic(),
         # loglik carries the sign of the deviation and BIC does not, so the
         # penalty comes off its magnitude.
-        expected=loglik("f12", "f1", "f2", "n").abs() - pl.col("n").log(),
+        expected=loglik().abs() - pl.col("n").log(),
     )
     assert result["got"].to_list() == pytest.approx(result["expected"].to_list())
     # f12=20: o11=20, o12=10, o21=5, o22=15, and n=50.
@@ -334,19 +338,34 @@ def test_bic_penalizes_loglik_by_corpus_size() -> None:
     assert result["got"][1] == pytest.approx(expected)
 
 
-def test_smp() -> None:
-    # word 1: f12=2, f1=3 -> reference freq = f1-f12 = 1; (2+1)/(1+1) = 1.5
-    # word 2: f12=0, f1=5 -> reference freq = 5; (0+1)/(5+1) = 1/6
-    df = pl.DataFrame({"f12": [2, 0], "f1": [3, 5], "f2": [4, 4], "n": [7, 7]})
-    result = df.with_columns(SMP=smp("f12", "f1", "f2", "n", 1.0))
-    assert result["SMP"].to_list() == pytest.approx([1.5, 1 / 6])
+def test_smp_compares_frequencies_per_million() -> None:
+    # A 1M-word target against a 2M-word reference, so the raw counts and the
+    # rates per million disagree. The word occurs 10 times per million in the
+    # target and 20 in the reference: (10 + k) / (20 + k), with k=10.
+    # A word missing from the reference is (5 + k) / (0 + k).
+    table = as_table(
+        {
+            "f12": [10, 5],
+            "f1": [50, 5],
+            "f2": [1_000_000, 1_000_000],
+            "n": [3_000_000, 3_000_000],
+        }
+    )
+    result = table.select(smp(k=10))
+    assert result["smp"].to_list() == pytest.approx([20 / 30, 15 / 10])
+
+
+@pytest.mark.parametrize("k", [0, -1])
+def test_smp_needs_a_positive_k(k: float) -> None:
+    with pytest.raises(ValueError, match="k must be a positive number"):
+        smp(k=k)
 
 
 @pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt32])
 @pytest.mark.parametrize("yates", [False, True])
 def test_chisq(yates: bool, dtype: pl.DataType) -> None:
-    table = pl.DataFrame(CONTINGENCY).cast(dtype)
-    result = table.with_columns(X2=chisq("f12", "f1", "f2", "n", yates=yates))
+    table = as_table(CONTINGENCY, dtype)
+    result = table.with_columns(X2=chisq(yates=yates))
 
     expected = [
         _chisq_ref(row["f12"], row["f1"], row["f2"], row["n"], yates)
@@ -361,119 +380,82 @@ def test_chisq(yates: bool, dtype: pl.DataType) -> None:
 
 def test_chisq_default_uncorrected() -> None:
     # Default must omit Yates' correction (matches loglik-style raw statistic).
-    df = pl.DataFrame({"f12": [20], "f1": [30], "f2": [25], "n": [50]})
-    default = df.select(chisq("f12", "f1", "f2", "n")).item()
+    df = as_table({"f12": [20], "f1": [30], "f2": [25], "n": [50]})
+    default = df.select(chisq()).item()
     assert default == pytest.approx(_chisq_ref(20, 30, 25, 50, yates=False))
     assert default != pytest.approx(_chisq_ref(20, 30, 25, 50, yates=True))
 
 
-# Tests for struct-based expression namespace API
-
-
-def test_struct_assoc_measures() -> None:
-    """Test association measures via pl.col('freqs').corpus.* on crosstab output."""
-    df = pl.DataFrame(
-        {"x": ["A", "A", "B", "B", "C", "C", "C"], "y": [1, 2, 1, 2, 1, 1, 2]}
-    )
-    ct = crosstab(df, "x", "y")
-    result = ct.with_columns(
-        pl.col("freqs").corpus.loglik().alias("ll"),
-        pl.col("freqs").corpus.pmi().alias("pmi"),
-        pl.col("freqs").corpus.minsens().alias("minsens"),
-        pl.col("freqs").corpus.smp(1.0).alias("smp"),
-        pl.col("freqs").corpus.chisq().alias("chisq"),
-        pl.col("freqs").corpus.mi3().alias("mi3"),
-        pl.col("freqs").corpus.logdice().alias("logdice"),
-        pl.col("freqs").corpus.tscore().alias("tscore"),
-        pl.col("freqs").corpus.zscore().alias("zscore"),
-        pl.col("freqs").corpus.bic().alias("bic"),
-        pl.col("freqs").corpus.logratio().alias("logratio"),
-        pl.col("freqs").corpus.pctdiff().alias("pctdiff"),
-        pl.col("freqs").corpus.oddsratio().alias("oddsratio"),
-    )
-
-    # Verify row C, y=1: f12=2, f1=3, f2=4, n=7
-    row = result.filter((pl.col("x") == "C") & (pl.col("y") == 1))
-    f12, f1, f2, n = 2, 3, 4, 7
-
-    # PMI = log(f12 * n / (f1 * f2))
-    expected_pmi = math.log(f12 * n / (f1 * f2))
-    assert row["pmi"].item() == pytest.approx(expected_pmi)
-
-    # minsens = min(f12/f1, f12/f2)
-    expected_minsens = min(f12 / f1, f12 / f2)
-    assert row["minsens"].item() == pytest.approx(expected_minsens)
-
-    # smp = (f12 + k) / ((f1 - f12) + k)
-    expected_smp = (f12 + 1.0) / ((f1 - f12) + 1.0)
-    assert row["smp"].item() == pytest.approx(expected_smp)
-
-    # chisq matches the generic sum-of-(O-E)^2/E reference
-    assert row["chisq"].item() == pytest.approx(_chisq_ref(f12, f1, f2, n))
-
-    for name, (_, reference) in (COLLOCATION_MEASURES | KEYNESS_MEASURES).items():
-        assert row[name].item() == pytest.approx(reference(f12, f1, f2, n))
-
-    # bic is the log-likelihood's magnitude, penalized by the corpus size.
-    assert row["bic"].item() == pytest.approx(abs(row["ll"].item()) - math.log(n))
-
-
-# A well-behaved table, and each measure with the margins it actually reads: a
-# null in one it ignores is no more its business than a column it never saw.
-MARGINS = {"f12": 10, "f1": 100, "f2": 50, "n": 1000}
-MEASURES = {
-    "pmi": (pmi("f12", "f1", "f2", "n"), ("f12", "f1", "f2", "n")),
-    "chisq": (chisq("f12", "f1", "f2", "n"), ("f12", "f1", "f2", "n")),
-    "loglik": (loglik("f12", "f1", "f2", "n"), ("f12", "f1", "f2", "n")),
-    "minsens": (minsens("f12", "f1", "f2", "n"), ("f12", "f1", "f2")),
-    "smp": (smp("f12", "f1", "f2", "n", 1.0), ("f12", "f1")),
-    "mi3": (mi3("f12", "f1", "f2", "n"), ("f12", "f1", "f2", "n")),
-    # log-Dice weighs the joint frequency against the margins alone, so the
-    # corpus size never reaches it.
-    "logdice": (logdice("f12", "f1", "f2", "n"), ("f12", "f1", "f2")),
-    "tscore": (tscore("f12", "f1", "f2", "n"), ("f12", "f1", "f2", "n")),
-    "zscore": (zscore("f12", "f1", "f2", "n"), ("f12", "f1", "f2", "n")),
-    "bic": (bic("f12", "f1", "f2", "n"), ("f12", "f1", "f2", "n")),
-    "logratio": (logratio("f12", "f1", "f2", "n"), ("f12", "f1", "f2", "n")),
-    "pctdiff": (pctdiff("f12", "f1", "f2", "n"), ("f12", "f1", "f2", "n")),
-    "oddsratio": (oddsratio("f12", "f1", "f2", "n"), ("f12", "f1", "f2", "n")),
+# Every measure that ships, at its default settings.
+ALL_MEASURES = {name: measure() for name, measure in MEASURES.items()} | {
+    "smp": smp(k=1.0)
 }
 
 
-@pytest.mark.parametrize("measure, margins", MEASURES.values(), ids=MEASURES)
-def test_measures_propagate_nulls(measure: pl.Expr, margins: tuple[str, ...]) -> None:
-    """A null in a margin the measure reads makes it null, not a partial answer."""
-    # One row per margin, holding a null there and sound counts everywhere else.
-    table = pl.DataFrame(
-        [MARGINS | {margin: None} for margin in margins],
-        schema={name: pl.UInt64 for name in MARGINS},
+def test_measures_read_crosstab_output() -> None:
+    """The measures take the `freqs` struct crosstab builds, and name their columns."""
+    df = pl.DataFrame(
+        {"x": ["A", "A", "B", "B", "C", "C", "C"], "y": [1, 2, 1, 2, 1, 1, 2]}
     )
-    values = table.select(measure).to_series()
-    assert [m for m, value in zip(margins, values) if value is not None] == []
+    result = crosstab(df, "x", "y").with_columns(ALL_MEASURES.values())
+    assert result.columns == ["x", "y", "freqs", *ALL_MEASURES]
+
+    # Row C, y=1: f12=2, f1=3, f2=4, n=7
+    row = result.filter((pl.col("x") == "C") & (pl.col("y") == 1))
+    f12, f1, f2, n = 2, 3, 4, 7
+
+    assert row["pmi"].item() == pytest.approx(math.log(f12 * n / (f1 * f2)))
+    assert row["minsens"].item() == pytest.approx(min(f12 / f1, f12 / f2))
+    assert row["chisq"].item() == pytest.approx(_chisq_ref(f12, f1, f2, n))
+    for name, (_, reference) in (COLLOCATION_MEASURES | KEYNESS_MEASURES).items():
+        assert row[name].item() == pytest.approx(reference(f12, f1, f2, n))
+    # bic is the log-likelihood's magnitude, penalized by the corpus size.
+    assert row["bic"].item() == pytest.approx(abs(row["loglik"].item()) - math.log(n))
 
 
-@pytest.mark.parametrize("measure, _margins", MEASURES.values(), ids=MEASURES)
-def test_measures_leave_naming_to_their_caller(
-    measure: pl.Expr, _margins: tuple[str, ...]
-) -> None:
-    """Every measure reports a name `_apply_measure` knows to replace.
+def test_measures_read_the_struct_they_are_given() -> None:
+    table = as_table(CONTINGENCY).rename({"freqs": "counts"})
+    assert_frame_equal(table.select(pmi("counts")), as_table(CONTINGENCY).select(pmi()))
 
-    A measure names no column of its own, so polars falls back to the leftmost
-    count it reads or to "literal" when it starts from a constant. Both are in
-    `_DEFAULT_NAMES`; anything else would be taken for a name the measure chose.
-    """
-    name = measure.meta.output_name(raise_if_undetermined=False)
-    assert name in _DEFAULT_NAMES
+
+# A well-behaved table, which each test below spoils in one way.
+MARGINS = {"f12": 10, "f1": 100, "f2": 50, "n": 1000}
+
+
+@pytest.mark.parametrize("margin", FREQS)
+@pytest.mark.parametrize("measure", ALL_MEASURES.values(), ids=ALL_MEASURES)
+def test_measures_propagate_nulls(measure: pl.Expr, margin: str) -> None:
+    """A null count makes the measure null, not a partial answer."""
+    table = as_table({name: [count] for name, count in MARGINS.items()}).with_columns(
+        freqs=pl.struct(FREQS).struct.with_fields(pl.lit(None).alias(margin))
+    )
+    assert table.select(measure).item() is None
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        pytest.param({"f12": 5, "f1": 2, "f2": 50, "n": 1000}, id="f12 > f1"),
+        pytest.param({"f12": 5, "f1": 50, "f2": 2, "n": 1000}, id="f12 > f2"),
+        pytest.param({"f12": 5, "f1": 50, "f2": 50, "n": 60}, id="f1 + f2 - f12 > n"),
+    ],
+)
+@pytest.mark.parametrize("measure", ALL_MEASURES.values(), ids=ALL_MEASURES)
+def test_impossible_table_gives_null(measure: pl.Expr, counts: dict) -> None:
+    """A table with a negative cell, as overlapping windows produce, has no value."""
+    table = as_table({name: [count] for name, count in counts.items()})
+    assert table.select(measure).item() is None
 
 
 def test_measures_survive_unsigned_margins() -> None:
     """Margins that subtract below zero must not wrap around, as unsigned ints do."""
-    # f12 > f1 is impossible from crosstab but reachable from a hand-built table.
-    table = pl.DataFrame(
-        [MARGINS | {"f12": 5, "f1": 0}], schema={name: pl.UInt64 for name in MARGINS}
+    # A possible table, but n - f1 - f2 is negative before f12 is added back.
+    counts = {"f12": [3], "f1": [6], "f2": [6], "n": [10]}
+    measures = list(ALL_MEASURES.values())
+    assert_frame_equal(
+        as_table(counts, pl.UInt64).select(measures),
+        as_table(counts).select(measures),
     )
-    measures = [measure.alias(name) for name, (measure, _) in MEASURES.items()]
-    assert_frame_equal(table.select(measures), table.cast(pl.Int64).select(measures))
 
 
 @pytest.mark.parametrize(

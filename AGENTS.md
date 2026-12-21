@@ -72,7 +72,7 @@ grammar in `cqp_parser.py` and the `search_cqp()` docstring cover the other.
 Student-facing functions share a shape, with the pieces in `utils.py`
 (internal, so not in its `__all__`):
 ```python
-def analyze(corpus, expr, method="ll", file_id_column="file_id"):
+def analyze(corpus, expr, method="loglik", file_id_column="file_id"):
     method = check_choice(method, METHODS)       # names the options, suggests near misses
     term = as_expr(expr)                         # column name or expression
     lf = as_corpus(corpus)                       # rejects non-frames and empty frames

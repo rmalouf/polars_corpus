@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 import polars as pl
 from polars._typing import IntoExprColumn
 from polars.plugins import register_plugin_function
 
-from ._typing import IntoExpr, Measure, T_Frame
+from ._typing import IntoExpr, Measure, Method, T_Frame
 from .utils import (
     as_corpus,
     as_expr,
@@ -37,28 +38,31 @@ LIB = Path(__file__).parent
 
 ALTERNATIVES = ("twosided", "greater", "less")
 
-# The four contingency table counts every measure is written over, in the
-# order they are passed. Also the column names `crosstab` gives them.
+# The four counts of the 2×2 table: the fields of the struct `crosstab`
+# returns, in the order a measure of the caller's own is passed them.
 FREQS = ("f12", "f1", "f2", "n")
 
 # Names polars gives an expression that was never aliased.
 _DEFAULT_NAMES = FREQS + ("literal",)
 
 
-def _as_freqs(
-    f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr
-) -> tuple[pl.Expr, pl.Expr, pl.Expr, pl.Expr]:
-    """Turn the four contingency table arguments into Float64 expressions.
+def _counts(freqs: IntoExpr) -> tuple[pl.Expr, pl.Expr, pl.Expr, pl.Expr]:
+    """Read the four counts out of a freqs struct, as Float64 expressions.
 
     Float64 because the measures take differences of the margins, which would
     underflow for the unsigned integer counts `crosstab` produces.
+
+    All four come out null for a table with a negative cell, which has no
+    association to measure. `crosstab` never builds one, but overlapping
+    collocation windows count a word once per window, which can take `f12`
+    past the word's frequency `f1`. Left in, such a table makes `loglik` NaN,
+    and a NaN sorts above every number.
     """
-    return (
-        as_expr(f12, "f12").cast(pl.Float64),
-        as_expr(f1, "f1").cast(pl.Float64),
-        as_expr(f2, "f2").cast(pl.Float64),
-        as_expr(n, "n").cast(pl.Float64),
-    )
+    struct = as_expr(freqs, "freqs").struct
+    f12, f1, f2, n = (struct.field(name).cast(pl.Float64) for name in FREQS)
+    possible = (f12 >= 0) & (f12 <= f1) & (f12 <= f2) & (f1 + f2 - f12 <= n)
+    f12, f1, f2, n = (pl.when(possible).then(count) for count in (f12, f1, f2, n))
+    return f12, f1, f2, n
 
 
 def _discounted(count: pl.Expr, discount: float) -> pl.Expr:
@@ -67,14 +71,8 @@ def _discounted(count: pl.Expr, discount: float) -> pl.Expr:
     A word missing from one of the two corpora gives the ratio measures a zero
     denominator, and one infinity swamps whatever ranking they are sorted on.
     Nudging only the zeros leaves every other value exactly what the counts say.
-
-    Written as an addition rather than a `when`/`then` so that the expression
-    keeps the name of the count it came from. An unnamed `when` reports
-    "literal", which two measures in one `with_columns` collide on.
     """
-    if not discount:
-        return count
-    return count + discount * (count == 0).cast(pl.Float64)
+    return pl.when(count == 0).then(discount).otherwise(count)
 
 
 def _rel_freqs(
@@ -137,23 +135,35 @@ def crosstab(corpus: T_Frame, x: IntoExprColumn, y: IntoExprColumn) -> T_Frame:
 
     Notes
     -----
-    The measures in this module read their counts from a `freqs` struct
-    like the one here. `keywords` and `collocations` cross-tabulate and
-    score in one step.
+    The association measures read their counts from the `freqs` struct, so
+    they can be added to the table with `with_columns`. Counts held in four
+    columns of their own can be packed into such a struct with
+    `pl.struct(f12=..., f1=..., f2=..., n=...)`.
+
+    Most measures treat `x` and `y` alike. `logratio`, `pctdiff` and `smp`
+    do not. They compare how common the `x` value is within the `y` value
+    with how common it is everywhere else. Pass the word as `x` and the part
+    of the corpus it is counted in, such as a genre, as `y`. `keywords` and
+    `collocations` lay out their `freqs` the same way.
 
     Examples
     --------
     >>> import polars as pl
     >>> import polars_corpus as plc
     >>> plc.crosstab(corpus, "lemma", "file_id")
-    >>> # Score adjacent word pairs by log-likelihood. The second variable is
-    >>> # the next token in the same file, aliased so its name differs from `x`:
+    >>> # Score adjacent word pairs. The second variable is the next token in
+    >>> # the same file, aliased so its name differs from `x`:
     >>> next_token = pl.col("token").shift(-1).over("file_id").alias("next")
     >>> (
     ...     plc.crosstab(corpus, "token", next_token)
-    ...     .unnest("freqs")
-    ...     .with_columns(plc.loglik("f12", "f1", "f2", "n").alias("ll"))
-    ...     .sort("ll", descending=True)
+    ...     .with_columns(plc.loglik(), plc.logdice())
+    ...     .sort("loglik", descending=True)
+    ... )
+    >>> # The keywords of each genre, against all the other genres together:
+    >>> (
+    ...     plc.crosstab(corpus, "lemma", "genre")
+    ...     .with_columns(plc.loglik(), plc.logratio())
+    ...     .sort("genre", "loglik", descending=[False, True])
     ... )
     """
     lf = as_corpus(corpus)
@@ -186,9 +196,7 @@ def crosstab(corpus: T_Frame, x: IntoExprColumn, y: IntoExprColumn) -> T_Frame:
     return collect_like(result, corpus)
 
 
-def _apply_measure(
-    fn: Measure, f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr
-) -> pl.Expr:
+def _apply_measure(fn: Measure, freqs: IntoExpr = "freqs") -> pl.Expr:
     """Compute a measure a caller wrote, and name the column it produces.
 
     `fn` gets the four counts as Float64 expressions, the same ones the built-in
@@ -198,7 +206,12 @@ def _apply_measure(
     "literal" when it starts from a constant -- which is what `_DEFAULT_NAMES`
     catches.
     """
-    expr = fn(*_as_freqs(f12, f1, f2, n))
+    if fn in MEASURES.values() or fn is smp:
+        raise ValueError(
+            f"{fn.__name__} is a built-in measure: pass plc.{fn.__name__}(), "
+            "the expression it returns, rather than the function itself"
+        )
+    expr = fn(*_counts(freqs))
     if not isinstance(expr, pl.Expr):
         raise ValueError(
             "a measure must return a polars expression built from the four "
@@ -215,7 +228,7 @@ def _apply_measure(
     return expr.alias(name)
 
 
-def pmi(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
+def pmi(freqs: IntoExpr = "freqs") -> pl.Expr:
     """
     Measure association with pointwise mutual information (PMI).
 
@@ -226,28 +239,22 @@ def pmi(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
 
     Returns
     -------
     pl.Expr
-        Expression returning the PMI of each pair.
+        Expression returning the PMI of each pair, in a column named `pmi`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -263,11 +270,11 @@ def pmi(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
     - Church, K. W. and P. Hanks. 1990. Word association norms, mutual information, and
       lexicography. *Computational Linguistics* 16(1): 22-29.
     """
-    f12, f1, f2, n = _as_freqs(f12, f1, f2, n)
-    return ((f12 * n) / (f1 * f2)).log()
+    f12, f1, f2, n = _counts(freqs)
+    return ((f12 * n) / (f1 * f2)).log().alias("pmi")
 
 
-def mi3(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
+def mi3(freqs: IntoExpr = "freqs") -> pl.Expr:
     """
     Measure association with MI3.
 
@@ -277,28 +284,22 @@ def mi3(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
 
     Returns
     -------
     pl.Expr
-        Expression returning the MI3 of each pair.
+        Expression returning the MI3 of each pair, in a column named `mi3`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -319,11 +320,11 @@ def mi3(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
       terminologie: statistiques lexicales et filtres linguistiques.* Ph.D. thesis,
       Université Paris 7.
     """
-    f12, f1, f2, n = _as_freqs(f12, f1, f2, n)
-    return (f12.pow(3) * n / (f1 * f2)).log()
+    f12, f1, f2, n = _counts(freqs)
+    return (f12.pow(3) * n / (f1 * f2)).log().alias("mi3")
 
 
-def logdice(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
+def logdice(freqs: IntoExpr = "freqs") -> pl.Expr:
     """
     Measure association with log-Dice.
 
@@ -334,23 +335,22 @@ def logdice(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations. Accepted for a uniform
-        signature with the other measures, but not used.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
 
     Returns
     -------
     pl.Expr
-        Expression returning the log-Dice of each pair.
+        Expression returning the log-Dice of each pair, in a column named `logdice`.
+
+    Raises
+    ------
+    ValueError
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -370,11 +370,11 @@ def logdice(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
       *Proceedings of Recent Advances in Slavonic Natural Language Processing
       (RASLAN)*, 6-9. Brno: Masaryk University.
     """
-    f12, f1, f2, _ = _as_freqs(f12, f1, f2, n)
-    return 14 + (2 * f12 / (f1 + f2)).log(2)
+    f12, f1, f2, _ = _counts(freqs)
+    return (14 + (2 * f12 / (f1 + f2)).log(2)).alias("logdice")
 
 
-def tscore(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
+def tscore(freqs: IntoExpr = "freqs") -> pl.Expr:
     """
     Measure association with the t-score.
 
@@ -385,28 +385,22 @@ def tscore(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
 
     Returns
     -------
     pl.Expr
-        Expression returning the t-score of each pair.
+        Expression returning the t-score of each pair, in a column named `tscore`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -427,11 +421,11 @@ def tscore(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
       in lexical analysis. In U. Zernik (ed.), *Lexical Acquisition: Exploiting
       On-Line Resources to Build a Lexicon*, 115-164. Hillsdale: Erlbaum.
     """
-    f12, f1, f2, n = _as_freqs(f12, f1, f2, n)
-    return (f12 - f1 * f2 / n) / f12.sqrt()
+    f12, f1, f2, n = _counts(freqs)
+    return ((f12 - f1 * f2 / n) / f12.sqrt()).alias("tscore")
 
 
-def zscore(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
+def zscore(freqs: IntoExpr = "freqs") -> pl.Expr:
     """
     Measure association with the z-score.
 
@@ -443,28 +437,22 @@ def zscore(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
 
     Returns
     -------
     pl.Expr
-        Expression returning the z-score of each pair.
+        Expression returning the z-score of each pair, in a column named `zscore`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -485,18 +473,12 @@ def zscore(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
       N. Hamilton-Smith (eds.), *The Computer and Literary Studies*, 103-112.
       Edinburgh University Press.
     """
-    f12, f1, f2, n = _as_freqs(f12, f1, f2, n)
+    f12, f1, f2, n = _counts(freqs)
     expected = f1 * f2 / n
-    return (f12 - expected) / expected.sqrt()
+    return ((f12 - expected) / expected.sqrt()).alias("zscore")
 
 
-def chisq(
-    f12: IntoExpr,
-    f1: IntoExpr,
-    f2: IntoExpr,
-    n: IntoExpr,
-    yates: bool = False,
-) -> pl.Expr:
+def chisq(freqs: IntoExpr = "freqs", *, yates: bool = False) -> pl.Expr:
     """
     Measure association with Pearson's chi-squared (χ²).
 
@@ -507,17 +489,12 @@ def chisq(
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
     yates : bool, default False
         Whether to apply Yates' continuity correction. When True, this matches
         the default behavior of `scipy.stats.chi2_contingency` for 2×2 tables.
@@ -525,13 +502,13 @@ def chisq(
     Returns
     -------
     pl.Expr
-        Expression returning the chi-squared statistic of each pair.
+        Expression returning the chi-squared statistic of each pair, in a column named
+        `chisq`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -556,7 +533,7 @@ def chisq(
       1(2): 217-235.
     """
 
-    f12, f1, f2, n = _as_freqs(f12, f1, f2, n)
+    f12, f1, f2, n = _counts(freqs)
 
     o11 = f12
     o12 = f1 - f12
@@ -566,10 +543,10 @@ def chisq(
     det = o11 * o22 - o12 * o21
     if yates:
         det = det.abs() - n / 2
-    return n * det.pow(2) / (f1 * f2 * (n - f1) * (n - f2))
+    return (n * det.pow(2) / (f1 * f2 * (n - f1) * (n - f2))).alias("chisq")
 
 
-def loglik(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
+def loglik(freqs: IntoExpr = "freqs") -> pl.Expr:
     """
     Measure association with the log-likelihood ratio (G²).
 
@@ -579,28 +556,23 @@ def loglik(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
 
     Returns
     -------
     pl.Expr
-        Expression returning the log-likelihood ratio of each pair.
+        Expression returning the log-likelihood ratio of each pair, in a column named
+        `loglik`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -629,13 +601,13 @@ def loglik(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
     """
     return register_plugin_function(
         plugin_path=LIB,
-        args=list(_as_freqs(f12, f1, f2, n)),
+        args=list(_counts(freqs)),
         function_name="py_loglik",
         is_elementwise=True,
-    )
+    ).alias("loglik")
 
 
-def bic(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
+def bic(freqs: IntoExpr = "freqs") -> pl.Expr:
     r"""
     Measure association with the Bayes factor BIC.
 
@@ -647,28 +619,22 @@ def bic(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
 
     Returns
     -------
     pl.Expr
-        Expression returning the BIC of each pair.
+        Expression returning the BIC of each pair, in a column named `bic`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -694,11 +660,11 @@ def bic(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
       linguistics. In M. Bieswanger and A. Koll-Stobbe (eds.), *New Approaches
       to the Study of Linguistic Variability*, 3-11. Frankfurt: Peter Lang.
     """
-    _, _, _, size = _as_freqs(f12, f1, f2, n)
-    return loglik(f12, f1, f2, n).abs() - size.log()
+    _, _, _, n = _counts(freqs)
+    return (loglik(freqs).abs() - n.log()).alias("bic")
 
 
-def minsens(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
+def minsens(freqs: IntoExpr = "freqs") -> pl.Expr:
     """
     Measure association with minimum sensitivity.
 
@@ -708,29 +674,23 @@ def minsens(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations. Accepted for a uniform
-        signature with the other measures, but not used.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
 
     Returns
     -------
     pl.Expr
-        Expression returning the minimum sensitivity of each pair.
+        Expression returning the minimum sensitivity of each pair, in a column named
+        `minsens`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -749,7 +709,7 @@ def minsens(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
       association as expressions of lexical bias. *Corpus Linguistics and Linguistic
       Theory* 4(2): 253–290.
     """
-    f12, f1, f2, _ = _as_freqs(f12, f1, f2, n)
+    f12, f1, f2, _ = _counts(freqs)
     precision, recall = f12 / f1, f12 / f2
     # min_horizontal skips nulls, which would leave the other ratio standing in
     # for the minimum; the measure propagates them like every other one here.
@@ -757,80 +717,71 @@ def minsens(f12: IntoExpr, f1: IntoExpr, f2: IntoExpr, n: IntoExpr) -> pl.Expr:
         pl.when(precision.is_null() | recall.is_null())
         .then(None)
         .otherwise(pl.min_horizontal(precision, recall))
+        .alias("minsens")
     )
 
 
-def smp(
-    f12: IntoExpr,
-    f1: IntoExpr,
-    f2: IntoExpr,
-    n: IntoExpr,
-    k: float,
-) -> pl.Expr:
-    """
+def smp(freqs: IntoExpr = "freqs", *, k: float) -> pl.Expr:
+    r"""
     Measure keyword effect size with Kilgarriff's simple maths metric.
 
-    The ratio of a word's frequency in the target corpus to its frequency in
-    the reference corpus. The constant `k` is added to both frequencies, so
-    a word missing from one corpus is counted as `k` there rather than as
-    zero.
+    The ratio of a word's frequency per million words in the target corpus to
+    its frequency per million words in the reference corpus. The constant `k`
+    is added to both, so a word missing from the reference corpus gets a large
+    ratio rather than an infinite one. Larger values of `k` move the top of the
+    list towards more frequent words.
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first. Accepted for a uniform signature with the other
-        measures, but not used.
-    n : IntoExpr
-        Grand total: the count of all observations. Accepted for a uniform
-        signature with the other measures, but not used.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
     k : float
-        Smoothing constant added to both the target and reference frequencies.
+        Constant added to both frequencies per million. It has no default,
+        because the right value depends on how frequent the words of interest
+        are.
 
     Returns
     -------
     pl.Expr
-        Expression returning the simple-maths ratio of each pair.
+        Expression returning the simple maths ratio of each pair, in a column
+        named `smp`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression, or if `k` is
+        not a positive number.
 
     Notes
     -----
     Simple maths is calculated as:
 
     $$
-    \\text{smp}(x,y) = \\frac{f_{12} + k}{(f_1 - f_{12}) + k}
+    \text{smp}(x,y) = \frac{10^6 f_{12} / f_2 + k}
+                            {10^6 (f_1 - f_{12}) / (n - f_2) + k}
     $$
 
-    where $f_1-f_{12}$ is the frequency of the word in the reference
-    corpus.
+    It reads the two margins as `logratio` does: $f_2$ is the size of the
+    target corpus, and the reference corpus holds $f_1 - f_{12}$ occurrences
+    of the word among its $n - f_2$ tokens.
 
     References
     ----------
     - Kilgarriff, A. 2009. Simple maths for keywords. In *Proceedings of
       the Corpus Linguistics Conference.* Liverpool, UK.
     """
-    f12, f1, _, _ = _as_freqs(f12, f1, f2, n)
-    return (f12 + k) / (f1 - f12 + k)
+    if k <= 0:
+        raise ValueError(f"k must be a positive number, got {k}")
+    f12, f1, f2, n = _counts(freqs)
+    target, reference = _rel_freqs(f12, f1, f2, n, discount=0)
+    return ((1e6 * target + k) / (1e6 * reference + k)).alias("smp")
 
 
-def logratio(
-    f12: IntoExpr,
-    f1: IntoExpr,
-    f2: IntoExpr,
-    n: IntoExpr,
-    discount: float = 0.5,
-) -> pl.Expr:
+def logratio(freqs: IntoExpr = "freqs", *, discount: float = 0.5) -> pl.Expr:
     r"""
     Measure keyword effect size with Hardie's log ratio.
 
@@ -842,17 +793,12 @@ def logratio(
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
     discount : float, default 0.5
         Count to stand in for a frequency of zero, so that a word missing from
         one corpus gets a large log ratio rather than an infinite one. Set it to
@@ -861,13 +807,12 @@ def logratio(
     Returns
     -------
     pl.Expr
-        Expression returning the log ratio of each pair.
+        Expression returning the log ratio of each pair, in a column named `logratio`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -877,36 +822,32 @@ def logratio(
     \text{LR}(x,y) = \log_2\frac{f_{12} / f_2}{(f_1 - f_{12}) / (n - f_2)}
     $$
 
-    Unlike the other measures here this one is not symmetric in its two
-    margins. It reads them as `crosstab` lays them out for a word by corpus
-    part table, which is what `keywords` passes it: $f_{12}$ is the word's
-    frequency in the target corpus and $f_2$ the size of that corpus, while
-    $f_1$ is the word's frequency in both corpora together and $n$ their
-    combined size. The reference corpus frequency is therefore $f_1 - f_{12}$
-    and its size $n - f_2$.
+    Unlike most of the measures here this one is not symmetric in its two
+    margins. It reads them as `crosstab(corpus, word, part)` lays them out,
+    which is also how `keywords` and `collocations` lay out theirs. $f_{12}$ is
+    the word's frequency in the target corpus and $f_2$ the size of that
+    corpus, while $f_1$ is the word's frequency in both corpora together and
+    $n$ their combined size. The reference corpus frequency is therefore
+    $f_1 - f_{12}$ and its size $n - f_2$. In a table from `collocations`, the
+    target corpus is the collocation windows and the reference is the rest of
+    the corpus.
 
     A word absent from the reference corpus has no ratio, and `discount`
     replaces that zero frequency. Such a word is then ranked by the constant as
     much as by its own frequency, so the top of a log ratio list is worth
-    reading with `min_target_freq` set.
+    reading with a minimum frequency set.
 
     References
     ----------
     - Hardie, A. 2014. Log Ratio: an informal introduction. *ESRC Centre for
       Corpus Approaches to Social Science (CASS)*, Lancaster University.
     """
-    f12, f1, f2, n = _as_freqs(f12, f1, f2, n)
+    f12, f1, f2, n = _counts(freqs)
     target, reference = _rel_freqs(f12, f1, f2, n, discount)
-    return (target / reference).log(2)
+    return (target / reference).log(2).alias("logratio")
 
 
-def pctdiff(
-    f12: IntoExpr,
-    f1: IntoExpr,
-    f2: IntoExpr,
-    n: IntoExpr,
-    discount: float = 0.5,
-) -> pl.Expr:
+def pctdiff(freqs: IntoExpr = "freqs", *, discount: float = 0.5) -> pl.Expr:
     r"""
     Measure keyword effect size as %DIFF.
 
@@ -918,17 +859,12 @@ def pctdiff(
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
     discount : float, default 0.5
         Count to stand in for a frequency of zero, so that a word missing from
         one corpus gets a large percentage rather than an infinite one. Set it
@@ -937,13 +873,12 @@ def pctdiff(
     Returns
     -------
     pl.Expr
-        Expression returning the %DIFF of each pair.
+        Expression returning the %DIFF of each pair, in a column named `pctdiff`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -965,20 +900,12 @@ def pctdiff(
       definitions. Paper given at *Corpus Linguistics in the South 1*,
       University of Portsmouth.
     """
-    f12, f1, f2, n = _as_freqs(f12, f1, f2, n)
+    f12, f1, f2, n = _counts(freqs)
     target, reference = _rel_freqs(f12, f1, f2, n, discount)
-    # The scaling trails the difference so the expression is named for `f12`
-    # rather than for the leading literal; see `_discounted`.
-    return (target - reference) / reference * 100
+    return (100 * (target - reference) / reference).alias("pctdiff")
 
 
-def oddsratio(
-    f12: IntoExpr,
-    f1: IntoExpr,
-    f2: IntoExpr,
-    n: IntoExpr,
-    discount: float = 0.5,
-) -> pl.Expr:
+def oddsratio(freqs: IntoExpr = "freqs", *, discount: float = 0.5) -> pl.Expr:
     r"""
     Measure association with the odds ratio.
 
@@ -989,17 +916,12 @@ def oddsratio(
 
     Parameters
     ----------
-    f12 : IntoExpr
-        Column name or expression for the joint frequency: how often the two
-        variables co-occur. Pass the other three counts the same way.
-    f1 : IntoExpr
-        Row marginal: how often the first variable occurs, with any value of
-        the second.
-    f2 : IntoExpr
-        Column marginal: how often the second variable occurs, with any
-        value of the first.
-    n : IntoExpr
-        Grand total: the count of all observations.
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
     discount : float, default 0.5
         Count to stand in for a cell of zero, so that a word missing from one
         corpus gets a large odds ratio rather than an infinite one. Set it to 0
@@ -1008,13 +930,12 @@ def oddsratio(
     Returns
     -------
     pl.Expr
-        Expression returning the odds ratio of each pair.
+        Expression returning the odds ratio of each pair, in a column named `oddsratio`.
 
     Raises
     ------
     ValueError
-        If any count is not a column name or a Polars expression; a Series
-        is not accepted here.
+        If `freqs` is not a column name or a Polars expression.
 
     Notes
     -----
@@ -1045,12 +966,61 @@ def oddsratio(
       Keyness statistics for different purposes of keyword analysis. *Corpus
       Linguistics and Linguistic Theory* 14(1): 133-167.
     """
-    f12, f1, f2, n = _as_freqs(f12, f1, f2, n)
+    f12, f1, f2, n = _counts(freqs)
     o11 = _discounted(f12, discount)
     o12 = _discounted(f1 - f12, discount)
     o21 = _discounted(f2 - f12, discount)
     o22 = _discounted(n - f1 - f2 + f12, discount)
-    return (o11 * o22) / (o12 * o21)
+    return ((o11 * o22) / (o12 * o21)).alias("oddsratio")
+
+
+# The built-in measures, under the name each is asked for by and reports its
+# column as. `smp` is not among them: it has no default for `k`.
+MEASURES: dict[str, Callable[[], pl.Expr]] = {
+    measure.__name__: measure
+    for measure in (
+        bic,
+        chisq,
+        logdice,
+        loglik,
+        logratio,
+        mi3,
+        minsens,
+        oddsratio,
+        pctdiff,
+        pmi,
+        tscore,
+        zscore,
+    )
+}
+
+
+def _measure_exprs(
+    methods: list[Method], named: Mapping[str, pl.Expr], taken: Iterable[str]
+) -> list[pl.Expr]:
+    """Turn the measures `check_measures` passed into expressions over `freqs`.
+
+    `named` holds the expression for each name a caller may ask for. The
+    columns must all be named differently, and differently from `taken`, the
+    columns the result already holds: `with_columns` would quietly overwrite
+    one of those.
+    """
+    exprs = []
+    for m in methods:
+        if isinstance(m, str):
+            exprs.append(named[m])
+        elif isinstance(m, pl.Expr):
+            exprs.append(m)
+        else:
+            exprs.append(_apply_measure(m))
+    names = [*taken, *(expr.meta.output_name() for expr in exprs)]
+    clash = next((name for name in names if names.count(name) > 1), None)
+    if clash is not None:
+        raise ValueError(
+            f"two columns of the result would be called {clash!r}. "
+            "Alias the measure that names it, e.g. .alias('my_measure')"
+        )
+    return exprs
 
 
 def welchs_t(x1: IntoExprColumn, x2: IntoExprColumn, alt: str = "twosided") -> pl.Expr:

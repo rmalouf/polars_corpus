@@ -304,8 +304,8 @@ def keyword_plot(
     Examples
     --------
     >>> import polars_corpus as plc
-    >>> male_keywords = plc.keywords(male_corpus, reference, "token", "ll")
-    >>> plc.keyword_plot(male_keywords, "token", "LogLik", top_k=15)
+    >>> male_keywords = plc.keywords(male_corpus, reference, "token", "loglik")
+    >>> plc.keyword_plot(male_keywords, "token", "loglik", top_k=15)
     """
     term = as_expr(term_expr, param="term_expr")
     keyness = as_expr(keyness_expr, param="keyness_expr")

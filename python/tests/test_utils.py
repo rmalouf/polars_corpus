@@ -8,7 +8,6 @@ from polars_corpus.utils import (
     check_choices,
     check_columns,
     check_expr,
-    check_measure,
     check_measures,
     collect_like,
     is_letters,
@@ -230,13 +229,6 @@ def a_measure(f12: pl.Expr, f1: pl.Expr, f2: pl.Expr, n: pl.Expr) -> pl.Expr:
     return f12 / f1
 
 
-@pytest.mark.parametrize("value,expected", [("LL", "ll"), (a_measure, a_measure)])
-def test_check_measure_passes_functions_through(
-    value: object, expected: object
-) -> None:
-    assert check_measure(value, METHODS) == expected
-
-
 @pytest.mark.parametrize(
     "value,expected",
     [
@@ -249,6 +241,14 @@ def test_check_measure_passes_functions_through(
 )
 def test_check_measures_normalizes(value: object, expected: list[object]) -> None:
     assert check_measures(value, METHODS) == expected
+
+
+def test_check_measures_passes_expressions_through() -> None:
+    # Expressions cannot be compared, so a repeat is kept for the column names
+    # to clash over rather than dropped.
+    expr = pl.col("x")
+    result = check_measures([expr, "LL", expr], METHODS)
+    assert result[0] is expr and result[1] == "ll" and result[2] is expr
 
 
 @pytest.mark.parametrize(

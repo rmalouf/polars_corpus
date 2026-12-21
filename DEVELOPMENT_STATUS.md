@@ -58,20 +58,24 @@ pages.
 4. **Collocation and keywords** — `collocations()` ranks the words around a
    search's matches by one or more measures; `collocates()` returns the window
    counts underneath it, and `keywords()` and `crosstab()` bundle frequencies
-   into the same `freqs` struct the measures consume. Windows are symmetric,
+   into the same `freqs` struct the measures consume, all laid out with the
+   word as `x` and the corpus part (or the windows) as `y`. Windows are symmetric,
    asymmetric (`window=(5, 0)`), or run to the edges of the chunk holding the
    match (`chunk_column`), which is how a span stops at a sentence boundary.
 5. **Association measures** — PMI, MI3, log-dice, t-score, z-score,
    log-likelihood, chi-squared, minimum sensitivity, Kilgarriff's simple maths,
    Welch's t-test, plus the keyness effect sizes the field reports beside a
    significance score: log ratio, %DIFF, the odds ratio, Bayes-factor BIC.
-   Either function takes a measure by name or as a callable with the same
-   `(f12, f1, f2, n)` signature (`_apply_measure` in `assoc.py`). Log ratio and
-   %DIFF read `f2` as the size of the corpus `f12` was counted in, so they are
-   keyness-only; they and `oddsratio` take a `discount` for the zero cell
-   (0.5, CQPweb's convention), which `keywords()` does not expose for the
-   reason it does not expose `chisq`'s `yates`: the argument belongs to the
-   measure.
+   Each is an expression reading a `freqs` struct (`plc.loglik()`), named for
+   itself, so `table.with_columns(plc.loglik())` is the whole path from a
+   crosstab; one name serves as function, `method` and column. Both high-level
+   functions take a name, a measure expression (which carries settings such as
+   `plc.smp(k=100)`), or a callable of `(f12, f1, f2, n)`, through
+   `_measure_exprs` in `assoc.py`. Log ratio, %DIFF and simple maths read `f2`
+   as the size of the part `f12` was counted in; they and `oddsratio` take a
+   `discount` for the zero cell (0.5, CQPweb's convention). A table with a
+   negative cell, which overlapping collocation windows produce, is null to
+   every measure.
 6. **Lexical diversity** — TTR, MSTTR, Yule's K, MTLD.
 7. **Lexical dispersion** — `dispersion()` with range, range%, sd, cv, cv%,
    Juilland's D, Burch's DA, Gries's DP; several measures per call.
@@ -148,9 +152,9 @@ Decisions already made, recorded here so they are not re-proposed as gaps.
 1. **No Rust unit tests.** The engine is exercised only through Python.
 2. **The `.corpus` namespace is invisible to type checkers.**
    `register_expr_namespace` installs the descriptor with a runtime `setattr`,
-   which no stub can describe, so `pl.col("x").corpus.pmi()` does not
+   which no stub can describe, so `pl.col("x").corpus.ttr()` does not
    type-check in user code either. This affects every polars plugin. The
-   standalone functions (`plc.pmi(...)`) are the statically-checkable path, and
+   standalone functions (`plc.ttr(...)`) are the statically-checkable path, and
    library code calls them directly for that reason.
 3. **`__init__.py` leaks names.** Modules without `__all__` are star-imported,
    (`exprs.py` among them), so `polars_corpus.pl`, `.Any` and most submodule

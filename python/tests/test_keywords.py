@@ -1,20 +1,8 @@
 import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
-from polars_corpus import keywords
-from polars_corpus.assoc import (
-    bic,
-    chisq,
-    loglik,
-    logratio,
-    mi3,
-    minsens,
-    oddsratio,
-    pctdiff,
-    pmi,
-    tscore,
-    zscore,
-)
+from polars_corpus import chisq, crosstab, keywords, loglik, logratio, smp
+from polars_corpus.keywords import NAMED
 
 from .helpers import jaccard, named_by_alias
 
@@ -42,35 +30,59 @@ REFERENCE = pl.DataFrame(
 TARGET_RANGE = {"cat": 2, "dog": 1, "fish": 1, "the": 3}
 
 
-@pytest.mark.parametrize(
-    "method,col,kwargs",
-    [
-        ("ll", "LogLik", {}),
-        ("pmi", "PMI", {}),
-        ("mi3", "MI3", {}),
-        ("chisq", "ChiSq", {}),
-        ("tscore", "TScore", {}),
-        ("zscore", "ZScore", {}),
-        ("smp", "SMP", {"k": 1}),
-        ("bic", "BIC", {}),
-        ("logratio", "LogRatio", {}),
-        ("pctdiff", "%DIFF", {}),
-        ("oddsratio", "OddsRatio", {}),
-    ],
-)
-def test_keywords_assoc_structure(method: str, col: str, kwargs: dict) -> None:
-    result = keywords(TARGET, REFERENCE, pl.col("norm"), method, **kwargs)
+@pytest.mark.parametrize("method", NAMED)
+def test_keywords_assoc_structure(method: str) -> None:
+    result = keywords(TARGET, REFERENCE, pl.col("norm"), method)
 
-    assert result.columns == ["norm", "freqs", "target_range", col]
+    assert result.columns == ["norm", "freqs", "target_range", method]
     # Only target-corpus words appear, and the part marker is dropped.
     assert set(result["norm"]) == {"cat", "dog", "fish", "the"}
     # Ranked by association strength, descending.
-    vals = result[col].to_list()
+    vals = result[method].to_list()
     assert vals == sorted(vals, reverse=True)
 
 
+def test_keywords_several_measures() -> None:
+    result = keywords(TARGET, REFERENCE, "norm", ["logratio", "loglik"])
+
+    # Columns in the order asked for, ranked by the first of them.
+    assert result.columns == ["norm", "freqs", "target_range", "logratio", "loglik"]
+    assert result["logratio"].to_list() == sorted(result["logratio"], reverse=True)
+
+
+@pytest.mark.parametrize(
+    "measure",
+    [smp(k=1), chisq(yates=True), logratio(discount=0).alias("lr0")],
+    ids=["smp", "chisq", "aliased logratio"],
+)
+def test_keywords_measure_expression(measure: pl.Expr) -> None:
+    """A measure passed as an expression keeps its settings and its name."""
+    result = keywords(TARGET, REFERENCE, "norm", measure)
+
+    name = measure.meta.output_name()
+    assert result.columns == ["norm", "freqs", "target_range", name]
+    assert result[name].to_list() == result.select(measure).to_series().to_list()
+
+
+def test_keywords_are_crosstab_by_corpus_part() -> None:
+    """keywords lays out its counts as crosstab does a word against the parts."""
+    both = pl.concat(
+        [
+            TARGET.with_columns(part=pl.lit("target")),
+            REFERENCE.with_columns(part=pl.lit("reference")),
+        ]
+    )
+    expected = (
+        crosstab(both, "norm", "part")
+        .filter(pl.col("part") == "target")
+        .select("norm", "freqs", logratio(), loglik())
+    )
+    got = keywords(TARGET, REFERENCE, "norm", ["logratio", "loglik"])
+    assert_frame_equal(got.drop("target_range"), expected, check_row_order=False)
+
+
 def test_keywords_target_range_values() -> None:
-    result = keywords(TARGET, REFERENCE, pl.col("norm"), "ll")
+    result = keywords(TARGET, REFERENCE, pl.col("norm"), "loglik")
     got = dict(zip(result["norm"], result["target_range"]))
     assert got == TARGET_RANGE
 
@@ -91,7 +103,7 @@ def test_keywords_computed_term(term: pl.Expr) -> None:
     reference = pl.DataFrame(
         {"token": ["The", "the", "dog"], "file_id": ["r1", "r2", "r1"]}
     )
-    result = keywords(target, reference, term, "ll", min_target_range=1)
+    result = keywords(target, reference, term, "loglik", min_target_range=1)
 
     name = term.meta.output_name()
     assert "target_range" in result.columns
@@ -99,7 +111,7 @@ def test_keywords_computed_term(term: pl.Expr) -> None:
     assert got == {"cat": 2, "dog": 1}
 
 
-@pytest.mark.parametrize("method", ["ll", "ttest"])
+@pytest.mark.parametrize("method", ["loglik", "ttest"])
 def test_keywords_indirect_term(method: str) -> None:
     # An expression need not name its column outright: the schema settles it.
     expected = keywords(TARGET, REFERENCE, "norm", method)
@@ -111,12 +123,12 @@ def test_keywords_indirect_term(method: str) -> None:
     "method,threshold,value,expected",
     [
         # Thresholds are inclusive lower bounds (>=).
-        ("ll", "min_target_freq", 0, {"cat", "dog", "fish", "the"}),
-        ("ll", "min_target_freq", 2, {"cat", "dog", "the"}),  # fish (freq=1) out
-        ("ll", "min_target_freq", 3, {"cat", "the"}),  # dog (freq=2) also out
-        ("ll", "min_target_range", 0, {"cat", "dog", "fish", "the"}),
-        ("ll", "min_target_range", 2, {"cat", "the"}),  # dog/fish (range=1) out
-        ("ll", "min_target_range", 3, {"the"}),  # only "the" reaches range=3
+        ("loglik", "min_target_freq", 0, {"cat", "dog", "fish", "the"}),
+        ("loglik", "min_target_freq", 2, {"cat", "dog", "the"}),  # fish (freq=1) out
+        ("loglik", "min_target_freq", 3, {"cat", "the"}),  # dog (freq=2) also out
+        ("loglik", "min_target_range", 0, {"cat", "dog", "fish", "the"}),
+        ("loglik", "min_target_range", 2, {"cat", "the"}),  # dog/fish (range=1) out
+        ("loglik", "min_target_range", 3, {"the"}),  # only "the" reaches range=3
         # ttest reports only the words overrepresented in the target, so "the"
         # is absent throughout; the thresholds cut that set down further.
         ("ttest", "min_target_freq", 0, {"cat", "dog", "fish"}),
@@ -131,24 +143,6 @@ def test_keywords_frequency_thresholds(
 ) -> None:
     result = keywords(TARGET, REFERENCE, pl.col("norm"), method, **{threshold: value})
     assert set(result["norm"]) == expected
-
-
-@pytest.mark.parametrize(
-    "k,match",
-    [
-        (None, "needs a value for k"),
-        (0, "positive"),
-        (-1, "positive"),
-    ],
-)
-def test_keywords_smp_k(k: int | None, match: str) -> None:
-    with pytest.raises(ValueError, match=match):
-        keywords(TARGET, REFERENCE, pl.col("norm"), "smp", k=k)
-
-
-def test_keywords_k_ignored_by_other_methods() -> None:
-    with pytest.warns(UserWarning, match="only used when method='smp'"):
-        keywords(TARGET, REFERENCE, pl.col("norm"), "ll", k=1)
 
 
 def test_keywords_ttest_thresholds_keep_statistics() -> None:
@@ -199,7 +193,7 @@ def test_keywords_ttest_keeps_target_only_words() -> None:
     assert target_only <= set(result["norm"])
 
 
-@pytest.mark.parametrize("method", ["ll", "ttest"])
+@pytest.mark.parametrize("method", ["loglik", "ttest"])
 def test_keywords_lazy_matches_eager(method: str) -> None:
     eager = keywords(TARGET, REFERENCE, pl.col("norm"), method)
     lazy = keywords(TARGET.lazy(), REFERENCE.lazy(), pl.col("norm"), method)
@@ -208,7 +202,7 @@ def test_keywords_lazy_matches_eager(method: str) -> None:
     assert_frame_equal(eager, lazy.collect(), check_row_order=False)
 
 
-@pytest.mark.parametrize("method", ["ll", "ttest"])
+@pytest.mark.parametrize("method", ["loglik", "ttest"])
 def test_keywords_file_id_column(method: str) -> None:
     # A corpus that names its file column something other than "file_id" must
     # give the same answer once `file_id_column` points at it.
@@ -228,7 +222,7 @@ def test_keywords_file_id_column(method: str) -> None:
 NULL_ROWS = pl.DataFrame({"norm": [None, None], "file_id": ["t1", "t2"]})
 
 
-@pytest.mark.parametrize("method", ["ll", "ttest"])
+@pytest.mark.parametrize("method", ["loglik", "ttest"])
 @pytest.mark.parametrize("part", ["target", "reference"])
 def test_keywords_drops_null_terms(method: str, part: str) -> None:
     # A null term is not an occurrence of anything, so it gets no row of its own
@@ -243,7 +237,7 @@ def test_keywords_drops_null_terms(method: str, part: str) -> None:
 
 # Only 'ttest' reads the reference corpus's file ids.
 @pytest.mark.parametrize(
-    "method,part", [("ll", "target"), ("ttest", "target"), ("ttest", "reference")]
+    "method,part", [("loglik", "target"), ("ttest", "target"), ("ttest", "reference")]
 )
 def test_keywords_drops_null_file_ids(method: str, part: str) -> None:
     # A token with no file id is in no document, so it must not add a document
@@ -270,38 +264,6 @@ def test_keywords_drops_null_file_ids(method: str, part: str) -> None:
 
 # --- Measures of the caller's own ---------------------------------------------
 
-# The built-ins that are plain functions of the counts. 'smp' takes an extra k
-# and 'ttest' is not a function of the counts at all, so both are out.
-BUILTIN_FUNCTIONS = [
-    ("pmi", "PMI", pmi),
-    ("mi3", "MI3", mi3),
-    ("ll", "LogLik", loglik),
-    ("bic", "BIC", bic),
-    ("chisq", "ChiSq", chisq),
-    ("tscore", "TScore", tscore),
-    ("zscore", "ZScore", zscore),
-    ("minsens", "MinSens", minsens),
-    ("logratio", "LogRatio", logratio),
-    ("pctdiff", "%DIFF", pctdiff),
-    ("oddsratio", "OddsRatio", oddsratio),
-]
-
-
-@pytest.mark.parametrize(
-    "method,col,function", BUILTIN_FUNCTIONS, ids=[m for m, _, _ in BUILTIN_FUNCTIONS]
-)
-def test_keywords_builtin_function_matches_its_name(
-    method: str, col: str, function
-) -> None:
-    """Passing a measure's function ranks exactly as naming it does."""
-    by_name = keywords(TARGET, REFERENCE, "norm", method)
-    by_function = keywords(TARGET, REFERENCE, "norm", function)
-
-    assert by_function.columns[-1] == function.__name__
-    assert_frame_equal(
-        by_function.rename({function.__name__: col}), by_name, check_row_order=False
-    )
-
 
 @pytest.mark.parametrize(
     "measure,column",
@@ -324,8 +286,10 @@ def test_keywords_own_measure(measure, column: str) -> None:
     [
         (lambda f12, f1, f2, n: f12 / f1, "needs a name for the column"),
         (lambda f12, f1, f2, n: 3, "must return a polars expression"),
+        (loglik, r"pass plc.loglik\(\)"),
+        (smp, r"pass plc.smp\(\)"),
     ],
-    ids=["unnamed", "not an expression"],
+    ids=["unnamed", "not an expression", "built-in, uncalled", "smp, uncalled"],
 )
 def test_keywords_bad_own_measure(measure, message: str) -> None:
     with pytest.raises(ValueError, match=message):
@@ -338,19 +302,24 @@ def test_keywords_invalid_method() -> None:
     with pytest.raises(
         ValueError,
         match=(
-            "ttest, pmi, mi3, ll, bic, chisq, tscore, zscore, minsens, smp, "
-            "logratio, pctdiff, oddsratio"
+            "bic, chisq, loglik, logratio, mi3, minsens, oddsratio, pctdiff, "
+            "pmi, tscore, ttest, zscore"
         ),
     ):
         keywords(TARGET, REFERENCE, pl.col("norm"), "bogus")
 
 
+def test_keywords_ttest_stands_alone() -> None:
+    with pytest.raises(ValueError, match="ask for it on its own"):
+        keywords(TARGET, REFERENCE, "norm", ["ttest", "loglik"])
+
+
 def test_keywords_names_the_corpus_that_was_wrong() -> None:
     # Two frames go in, so the message has to say which one to look at.
     with pytest.raises(ValueError, match="the target corpus must be a polars"):
-        keywords("corpus", REFERENCE, pl.col("norm"), "ll")
+        keywords("corpus", REFERENCE, pl.col("norm"), "loglik")
     with pytest.raises(ValueError, match="the reference corpus must be a polars"):
-        keywords(TARGET, "corpus", pl.col("norm"), "ll")
+        keywords(TARGET, "corpus", pl.col("norm"), "loglik")
 
 
 @pytest.mark.parametrize("empty", ["target", "reference"])
@@ -359,7 +328,7 @@ def test_keywords_empty_corpus(empty: str) -> None:
     frames = {"target": TARGET, "reference": REFERENCE}
     frames[empty] = frames[empty].clear()
     with pytest.raises(ValueError, match=f"the {empty} corpus is empty"):
-        keywords(frames["target"], frames["reference"], pl.col("norm"), "ll")
+        keywords(frames["target"], frames["reference"], pl.col("norm"), "loglik")
 
 
 @pytest.mark.parametrize("missing", ["target", "reference"])
@@ -368,7 +337,7 @@ def test_keywords_missing_term_column(missing: str) -> None:
     frames = {"target": TARGET, "reference": REFERENCE}
     frames[missing] = frames[missing].rename({"norm": "lemma"})
     with pytest.raises(ValueError, match=f"the {missing} corpus has no column 'norm'"):
-        keywords(frames["target"], frames["reference"], "norm", "ll")
+        keywords(frames["target"], frames["reference"], "norm", "loglik")
 
 
 @pytest.mark.parametrize(
@@ -377,11 +346,17 @@ def test_keywords_missing_term_column(missing: str) -> None:
         (TARGET.drop("file_id"), REFERENCE, "ttest", {}, "the target corpus has no"),
         (TARGET, REFERENCE.drop("file_id"), "ttest", {}, "the reference corpus has"),
         (TARGET, REFERENCE, "ttest", {"file_id_column": None}, "needs a file_id"),
-        (TARGET, REFERENCE, "ll", {"file_id_column": "text_id"}, "no column 'text_id'"),
+        (
+            TARGET,
+            REFERENCE,
+            "loglik",
+            {"file_id_column": "text_id"},
+            "no column 'text_id'",
+        ),
         (
             TARGET.drop("file_id"),
             REFERENCE,
-            "ll",
+            "loglik",
             {"min_target_range": 2},
             "no file ids to count",
         ),
@@ -410,14 +385,16 @@ def test_keywords_without_file_ids(
 ) -> None:
     # Only 'ttest' and `min_target_range` need file ids; without them the
     # measure is unchanged and `target_range` is left out.
-    expected = keywords(TARGET, REFERENCE, pl.col("norm"), "ll").drop("target_range")
-    got = keywords(target, reference, pl.col("norm"), "ll", **kwargs)
+    expected = keywords(TARGET, REFERENCE, pl.col("norm"), "loglik").drop(
+        "target_range"
+    )
+    got = keywords(target, reference, pl.col("norm"), "loglik", **kwargs)
     assert_frame_equal(expected, got, check_row_order=False)
 
 
 def test_keywords_reference_needs_no_file_ids() -> None:
-    expected = keywords(TARGET, REFERENCE, pl.col("norm"), "ll")
-    got = keywords(TARGET, REFERENCE.drop("file_id"), pl.col("norm"), "ll")
+    expected = keywords(TARGET, REFERENCE, pl.col("norm"), "loglik")
+    got = keywords(TARGET, REFERENCE.drop("file_id"), pl.col("norm"), "loglik")
     assert_frame_equal(expected, got, check_row_order=False)
 
 
@@ -426,6 +403,6 @@ def test_keywords_ignores_other_columns() -> None:
     # `file_id_column` name are read, so the schemas need not match.
     target = TARGET.with_columns(pos=pl.lit("N"))
     reference = REFERENCE.with_columns(genre=pl.lit("news"), c5=pl.lit("NN1"))
-    expected = keywords(TARGET, REFERENCE, pl.col("norm"), "ll")
-    got = keywords(target, reference, pl.col("norm"), "ll")
+    expected = keywords(TARGET, REFERENCE, pl.col("norm"), "loglik")
+    got = keywords(target, reference, pl.col("norm"), "loglik")
     assert_frame_equal(expected, got, check_row_order=False)

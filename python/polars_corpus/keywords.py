@@ -1,29 +1,9 @@
 from __future__ import annotations
 
-import warnings
-from collections.abc import Callable
-from typing import Optional
-
 import polars as pl
 
-from ._typing import IntoExpr, Measure, T_Frame
-from .assoc import (
-    _apply_measure,
-    bic,
-    chisq,
-    crosstab,
-    loglik,
-    logratio,
-    mi3,
-    minsens,
-    oddsratio,
-    pctdiff,
-    pmi,
-    smp,
-    tscore,
-    welchs_t_from_stats,
-    zscore,
-)
+from ._typing import IntoExpr, Method, T_Frame
+from .assoc import MEASURES, _measure_exprs, crosstab, welchs_t_from_stats
 from .utils import (
     AUTO,
     DEFAULT_FILE_ID,
@@ -32,7 +12,7 @@ from .utils import (
     as_expr,
     check_columns,
     check_expr,
-    check_measure,
+    check_measures,
     collect_like,
     resolve_file_id,
 )
@@ -43,25 +23,12 @@ __all__ = [
 
 PART_FIELD = "_part"
 
-# The measures on offer that are functions of the four counts, each with the
-# column it is reported in. 'ttest' is not one of them: it works from the
+# The measures keywords() offers by name. log-Dice is left out: with `f2` the
+# size of the target corpus, it reduces to a function of the word's relative
+# frequency. 'ttest' is not a measure of the four counts: it works from the
 # per-file relative frequencies rather than the corpus totals.
-MEASURES: dict[str, tuple[Callable[..., pl.Expr], str]] = {
-    "pmi": (pmi, "PMI"),
-    "mi3": (mi3, "MI3"),
-    "ll": (loglik, "LogLik"),
-    "bic": (bic, "BIC"),
-    "chisq": (chisq, "ChiSq"),
-    "tscore": (tscore, "TScore"),
-    "zscore": (zscore, "ZScore"),
-    "minsens": (minsens, "MinSens"),
-    "smp": (smp, "SMP"),
-    "logratio": (logratio, "LogRatio"),
-    "pctdiff": (pctdiff, "%DIFF"),
-    "oddsratio": (oddsratio, "OddsRatio"),
-}
-
-METHODS = ("ttest", *MEASURES)
+NAMED = {name: measure() for name, measure in MEASURES.items() if name != "logdice"}
+METHODS = tuple(sorted([*NAMED, "ttest"]))
 
 # TODO: Add Gries's (2001) KL divergence method?
 
@@ -70,10 +37,9 @@ def keywords(
     target: T_Frame,
     reference: T_Frame,
     expr: IntoExpr,
-    method: str | Measure,
+    method: Method | list[Method],
     min_target_freq: int = 0,
     min_target_range: int = 0,
-    k: Optional[float] = None,
     file_id_column: FileIdColumn = AUTO,
 ) -> T_Frame:
     """
@@ -89,41 +55,45 @@ def keywords(
         Column name or expression identifying the word/type to compute keyness
         for (e.g. token or lemma). It is evaluated against the two corpora
         together.
-    method : str | callable
-        [Association metric](assoc.md) used to rank keywords:
+    method : str | Expr | callable | list
+        [Association measure](assoc.md) used to rank keywords, or a list of
+        them to compute together. A name gives the measure with its default
+        settings, in a column of the same name:
 
         - 'bic' : Bayes factor BIC, log-likelihood penalized by corpus size
-         - 'chisq' : Pearson's chi-squared (χ²)
-         - 'll' : Log-likelihood ratio (G²)
-         - 'logratio' : Hardie's log ratio, the effect size (column `LogRatio`)
-         - 'mi3' : MI3, which pulls the ranking back towards frequent words
-         - 'minsens' : Minimum sensitivity
-         - 'oddsratio' : Odds ratio, the effect size (column `OddsRatio`)
-         - 'pctdiff' : %DIFF, the effect size in percent (column `%DIFF`)
-         - 'pmi' : Pointwise Mutual Information, which favors rare words
-         - 'smp' : Kilgarriff's simple maths parameter (requires `k`)
-         - 'tscore' : t-score, which favors frequent words
-         - 'ttest' : Welch's t-test on per-file relative frequencies
-         - 'zscore' : z-score
+        - 'chisq' : Pearson's chi-squared (χ²)
+        - 'loglik' : Log-likelihood ratio (G²)
+        - 'logratio' : Hardie's log ratio, the effect size
+        - 'mi3' : MI3, which pulls the ranking back towards frequent words
+        - 'minsens' : Minimum sensitivity
+        - 'oddsratio' : Odds ratio, the effect size
+        - 'pctdiff' : %DIFF, the effect size in percent
+        - 'pmi' : Pointwise Mutual Information, which favors rare words
+        - 'tscore' : t-score, which favors frequent words
+        - 'ttest' : Welch's t-test on per-file relative frequencies
+        - 'zscore' : z-score
 
-        'll', 'chisq' and 'bic' measure the evidence that a word's two
-         frequencies differ, which grows with the size of the corpora.
-         'logratio', 'oddsratio' and 'pctdiff' measure how large that
-         difference is, which does not. The literature expects one of each,
-         because a large corpus makes a tiny difference significant.
+        'loglik', 'chisq' and 'bic' measure the evidence that a word's two
+        frequencies differ, which grows with the size of the corpora.
+        'logratio', 'oddsratio' and 'pctdiff' measure how large that
+        difference is, which does not. The literature expects one of each,
+        because a large corpus makes a tiny difference significant.
 
-        `method` can also be a `Callable` which takes the four counts `f12`,
-        `f1`, `f2` and `n` described under `Returns`. It receives them as
-        Polars expressions and returns one expression.
+        A measure with settings of its own is passed as the expression its
+        function returns, such as `plc.smp(k=100)` for Kilgarriff's simple
+        maths metric or `plc.chisq(yates=True)`.
+
+        `method` can also be a function of your own. It is given the four
+        counts `f12`, `f1`, `f2` and `n` described under `Returns` as Polars
+        expressions, and returns one expression.
+
+        'ttest' works from different counts than the other measures, and is
+        asked for on its own.
     min_target_freq : int, default 0
         Minimum frequency in the target corpus a word needs to be reported.
     min_target_range : int, default 0
         Minimum number of distinct files of the target corpus a word must
         occur in to be reported.
-    k : float, optional
-        Constant added to both frequencies in Kilgarriff's simple maths
-        parameter. Larger values favor more frequent words. Required when
-        `method` is 'smp'; ignored, with a warning, otherwise.
     file_id_column : str, optional
         Column holding file ids. 'ttest' needs it in both corpora, for its
         per-file relative frequencies; `min_target_range` needs it in the
@@ -136,7 +106,8 @@ def keywords(
         Eager if `target` is a DataFrame, lazy if it is a LazyFrame.
 
         Every method but 'ttest' returns one row per word of the target
-        corpus, sorted by the measure, strongest first, with the columns:
+        corpus, sorted by the first measure, strongest first, with the
+        columns:
 
         - the word, as `expr` reads it
         - `freqs` : struct with the four counts the measure reads: `f12` the
@@ -145,7 +116,10 @@ def keywords(
           size of both together
         - `target_range` : files of the target corpus the word occurs in,
           absent when there is no file id column
-        - one column named for the measure
+        - one column per measure, in the order asked for, named as the
+          measure is: `loglik`, `logratio` and so on
+
+        Rows the first measure gives no value for come last.
 
         'ttest' returns the words more frequent in the target, ranked by
         p-value ascending, with the target-corpus counts the thresholds are
@@ -161,9 +135,10 @@ def keywords(
         empty, or is missing a column `keywords` needs; if `method` is 'ttest'
         or `min_target_range` is set with no file id column; if `expr` is not a
         column name or expression; if `method` is not one of the measures
-        listed above or a function; if a measure of your own returns something
-        that is not an expression, or has no name to give its column; or if
-        `method` is 'smp' and `k` is missing or not positive.
+        listed above, an expression, a function, or a list of them, or asks
+        for 'ttest' alongside another measure; or if a measure of your own
+        returns something that is not an expression, has no name to give its
+        column, or names a column the result already holds.
 
     Notes
     -----
@@ -193,37 +168,32 @@ def keywords(
     Examples
     --------
     >>> import polars_corpus as plc
-    >>> plc.keywords(target, reference, "lemma", "ll", min_target_range=5)
+    >>> plc.keywords(target, reference, "lemma", "loglik", min_target_range=5)
     >>> plc.keywords(target, reference, "token", "ttest", file_id_column="text_id")
-    >>> # An effect size beside the significance measure, on the same words:
-    >>> keys = plc.keywords(target, reference, "lemma", "ll", min_target_freq=10)
-    >>> keys.with_columns(pl.col("freqs").corpus.logratio().alias("LogRatio"))
+    >>> # An effect size beside the significance measure, ranked by the first:
+    >>> plc.keywords(target, reference, "lemma", ["loglik", "logratio"])
+    >>> # A measure with a setting of its own:
+    >>> plc.keywords(target, reference, "lemma", plc.smp(k=100), min_target_freq=10)
     >>> # A measure of your own -- Hofland and Johansson's difference coefficient:
     >>> def diff_coefficient(f12, f1, f2, n):
     ...     target_rf, reference_rf = f12 / f2, (f1 - f12) / (n - f2)
     ...     return (target_rf - reference_rf) / (target_rf + reference_rf)
     >>> plc.keywords(target, reference, "lemma", diff_coefficient, min_target_freq=10)
     """
-    method = check_measure(method, METHODS)
-    keyword_expr = as_expr(expr)
-    if method == "smp":
-        if k is None:
-            raise ValueError(
-                "method 'smp' needs a value for k: pass k=100 for Kilgarriff's "
-                "default, or a larger value to favor more frequent words"
-            )
-        if k <= 0:
-            raise ValueError(f"k must be a positive number, got {k}")
-    elif k is not None:
-        warnings.warn(
-            f"k={k} is only used when method='smp'; ignoring it", stacklevel=2
+    methods = check_measures(method, METHODS)
+    ttest = any(isinstance(m, str) and m == "ttest" for m in methods)
+    if ttest and len(methods) > 1:
+        raise ValueError(
+            "method 'ttest' compares per-file rates rather than the four counts "
+            "the other measures read, so ask for it on its own"
         )
+    keyword_expr = as_expr(expr)
 
     target_lf = as_corpus(target, "target corpus")
     reference_lf = as_corpus(reference, "reference corpus")
 
     parts = (("target", target_lf), ("reference", reference_lf))
-    if method == "ttest":
+    if ttest:
         if file_id_column is None:
             raise ValueError(
                 "method 'ttest' compares per-file frequencies, so it needs a "
@@ -249,7 +219,7 @@ def keywords(
         check_expr(corpus, keyword_expr, f"{part} corpus")
         columns = [keyword_expr]
         # Only 'ttest' reads the reference corpus's file ids.
-        if file_id_column is not None and (method == "ttest" or part == "target"):
+        if file_id_column is not None and (ttest or part == "target"):
             columns.append(pl.col(file_id_column))
         rows = corpus.select(columns).drop_nulls()
         selected.append(rows.with_columns(pl.lit(part).alias(PART_FIELD)))
@@ -257,12 +227,16 @@ def keywords(
 
     keyword_name = combined.collect_schema().names()[0]
 
-    if method == "ttest":
+    if ttest:
         assert file_id_column is not None
         result = _keywords_ttest(
             combined, keyword_name, min_target_freq, min_target_range, file_id_column
         )
     else:
+        taken = [keyword_name, "freqs"]
+        if file_id_column is not None:
+            taken.append("target_range")
+        exprs = _measure_exprs(methods, NAMED, taken)
         freq_table = crosstab(combined, keyword_name, PART_FIELD)
         if file_id_column is not None:
             target_range = (
@@ -271,50 +245,35 @@ def keywords(
                 .agg(pl.col(file_id_column).n_unique().alias("target_range"))
             )
             freq_table = freq_table.join(target_range, on=keyword_name, how="left")
-        result = _keywords_assoc(
-            freq_table, method, min_target_freq, min_target_range, k
-        )
+        result = _keywords_assoc(freq_table, exprs, min_target_freq, min_target_range)
 
     return collect_like(result, target)
 
 
 def _keywords_assoc(
     freq_table: pl.LazyFrame,
-    method: str | Measure,
+    exprs: list[pl.Expr],
     min_target_freq: int,
     min_target_range: int,
-    k: Optional[float],
 ) -> pl.LazyFrame:
-    """Rank keywords from a crosstab frequency table by association strength.
+    """Rank keywords from a crosstab frequency table by the measures in `exprs`.
 
     `freq_table` is a crosstab of word by corpus part (see
     `polars_corpus.crosstab`), with a `freqs` struct and a `PART_FIELD` column.
-    Returns the target-corpus rows, sorted descending.
+    Returns the target-corpus rows, sorted descending by the first measure.
     """
-    freqs = pl.col("freqs")
-    f12 = freqs.struct.field("f12")
-    f1 = freqs.struct.field("f1")
-    f2 = freqs.struct.field("f2")
-    n = freqs.struct.field("n")
-
-    if isinstance(method, str):
-        measure, name = MEASURES[method]
-        # 'smp' is the one built-in that takes more than the four counts.
-        counts = (f12, f1, f2, n, k) if method == "smp" else (f12, f1, f2, n)
-        assoc_expr = measure(*counts).alias(name)
-    else:
-        assoc_expr = _apply_measure(method, f12, f1, f2, n)
-
-    filters = [f12 >= min_target_freq, pl.col(PART_FIELD) == "target"]
+    filters = [
+        pl.col("freqs").struct.field("f12") >= min_target_freq,
+        pl.col(PART_FIELD) == "target",
+    ]
     if min_target_range:
         filters.append(pl.col("target_range") >= min_target_range)
-    result = (
+    return (
         freq_table.filter(filters)
-        .with_columns(assoc_expr)
+        .with_columns(exprs)
         .select(pl.exclude(PART_FIELD))
-        .sort(by=assoc_expr.meta.output_name(), descending=True)
+        .sort(exprs[0].meta.output_name(), descending=True, nulls_last=True)
     )
-    return result
 
 
 def _keywords_ttest(

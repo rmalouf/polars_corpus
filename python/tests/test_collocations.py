@@ -3,17 +3,7 @@ import math
 import polars as pl
 import pytest
 from polars_corpus import collocations, search
-from polars_corpus.assoc import (
-    chisq,
-    logdice,
-    loglik,
-    mi3,
-    minsens,
-    pmi,
-    tscore,
-    zscore,
-)
-from polars_corpus.collocations import MEASURES as BUILTINS
+from polars_corpus.collocations import NAMED
 
 from .helpers import jaccard, named_by_alias
 
@@ -38,21 +28,6 @@ CORPUS = pl.DataFrame(
 
 FIELDS = [pl.col("freqs").struct.field(name) for name in ("f12", "f1", "f2", "n")]
 
-# Each method with the measure it is meant to report, read back off the freqs
-# struct the same result carries. What the formulas themselves compute is
-# test_assoc.py's business; this checks the wiring.
-MEASURES = {
-    "freq": FIELDS[0],
-    "pmi": pmi(*FIELDS),
-    "mi3": mi3(*FIELDS),
-    "logdice": logdice(*FIELDS),
-    "ll": loglik(*FIELDS),
-    "chisq": chisq(*FIELDS),
-    "tscore": tscore(*FIELDS),
-    "zscore": zscore(*FIELDS),
-    "minsens": minsens(*FIELDS),
-}
-
 
 def fox(corpus: pl.DataFrame | pl.LazyFrame = CORPUS, **kwargs):
     return search(corpus, "fox", **kwargs)
@@ -71,24 +46,21 @@ def test_counts() -> None:
     freqs = collocate_freqs(result)
 
     # quick precedes both matches; the rest fall around one or the other.
-    assert freqs["quick"] == (2, 7, 2, 15)
-    assert freqs["brown"] == (1, 7, 1, 15)
+    assert freqs["quick"] == (2, 2, 7, 15)
+    assert freqs["brown"] == (1, 1, 7, 15)
     assert set(freqs) == {"quick", "brown", "jumps", "over", "red", "runs"}
-    # f1 counts the context tokens there actually were: four around the first
+    # f2 counts the context tokens there actually were: four around the first
     # match and three around the second, not 2 x 2 x 2.
     assert sum(f12 for f12, *_ in freqs.values()) == 7
 
 
-@pytest.mark.parametrize(
-    "method,column",
-    [(m, expr.meta.output_name()) for m, expr in BUILTINS.items()],
-)
-def test_method_columns(method: str, column: str) -> None:
+@pytest.mark.parametrize("method", NAMED)
+def test_method_columns(method: str) -> None:
     result = collocations(fox(), "token", method, window=2, min_freq=1)
 
-    assert result.columns == ["collocate", "freqs", "range", column]
-    expected = result.select(MEASURES[method]).to_series()
-    assert result[column].to_list() == pytest.approx(expected.to_list())
+    assert result.columns == ["collocate", "freqs", "range", method]
+    expected = result.select(NAMED[method]).to_series()
+    assert result[method].to_list() == pytest.approx(expected.to_list())
 
 
 def test_methods_together() -> None:
@@ -96,12 +68,12 @@ def test_methods_together() -> None:
     result = collocations(fox(), "token", methods, window=2, min_freq=1)
 
     # Columns in the order asked for, ranked by the first of them.
-    assert result.columns == ["collocate", "freqs", "range", "LogDice", "freq", "PMI"]
-    assert result["LogDice"].to_list() == sorted(result["LogDice"], reverse=True)
+    assert result.columns == ["collocate", "freqs", "range", "logdice", "freq", "pmi"]
+    assert result["logdice"].to_list() == sorted(result["logdice"], reverse=True)
 
 
 @pytest.mark.parametrize(
-    "window,expected,f1",
+    "window,expected,f2",
     [
         (2, {"quick", "brown", "jumps", "over", "red", "runs"}, 7),
         ((2, 0), {"quick", "brown", "red"}, 4),
@@ -109,12 +81,12 @@ def test_methods_together() -> None:
         (1, {"brown", "jumps", "red", "runs"}, 4),
     ],
 )
-def test_window_shapes(window, expected: set[str], f1: int) -> None:
+def test_window_shapes(window, expected: set[str], f2: int) -> None:
     result = collocations(fox(), "token", "freq", window=window, min_freq=1)
     freqs = collocate_freqs(result)
 
     assert set(freqs) == expected
-    assert {f for _, f, _, _ in freqs.values()} == {f1}
+    assert {f for _, _, f, _ in freqs.values()} == {f2}
 
 
 def test_window_stops_at_file_boundary() -> None:
@@ -125,7 +97,7 @@ def test_window_stops_at_file_boundary() -> None:
 
     assert "." not in freqs  # in f1, but past the end of f2's window
     # "the" at 0 and 6 around the first match, at 10 around the second.
-    assert freqs["the"] == (3, 12, 3, 15)
+    assert freqs["the"] == (3, 3, 12, 15)
 
 
 def test_chunk_column_spans_the_sentence() -> None:
@@ -133,8 +105,8 @@ def test_chunk_column_spans_the_sentence() -> None:
     freqs = collocate_freqs(result)
 
     # Everything in each file but the matched token itself: 9 + 4 tokens.
-    assert {f for _, f, _, _ in freqs.values()} == {13}
-    assert freqs["."] == (1, 13, 1, 15)
+    assert {f for _, _, f, _ in freqs.values()} == {13}
+    assert freqs["."] == (1, 1, 13, 15)
 
 
 def test_expr_reads_the_column_it_names() -> None:
@@ -142,11 +114,13 @@ def test_expr_reads_the_column_it_names() -> None:
     freqs = collocate_freqs(result)
 
     # Colligation: four adjectives in the windows, out of five in the corpus.
-    assert freqs["JJ"] == (4, 7, 5, 15)
+    assert freqs["JJ"] == (4, 5, 7, 15)
 
 
 def test_expr_may_be_a_struct() -> None:
-    result = collocations(fox(), pl.struct("lemma", "pos"), "ll", window=2, min_freq=1)
+    result = collocations(
+        fox(), pl.struct("lemma", "pos"), "loglik", window=2, min_freq=1
+    )
     collocates = {tuple(row.values()) for row in result["collocate"]}
 
     assert ("quick", "JJ") in collocates
@@ -178,8 +152,8 @@ def test_range_counts_files() -> None:
 
 
 def test_lazy_matches_eager() -> None:
-    eager = collocations(fox(), "token", "ll", window=2, min_freq=1)
-    lazy = collocations(fox(CORPUS.lazy()), "token", "ll", window=2, min_freq=1)
+    eager = collocations(fox(), "token", "loglik", window=2, min_freq=1)
+    lazy = collocations(fox(CORPUS.lazy()), "token", "loglik", window=2, min_freq=1)
 
     assert eager.sort("collocate").equals(lazy.sort("collocate"))
 
@@ -201,8 +175,8 @@ def test_measures_rank_differently() -> None:
     result = collocations(
         search(corpus, "fox"), "token", ["pmi", "tscore"], window=1, min_freq=1
     )
-    by_pmi = result.sort("PMI", descending=True)["collocate"].to_list()
-    by_t = result.sort("TScore", descending=True)["collocate"].to_list()
+    by_pmi = result.sort("pmi", descending=True)["collocate"].to_list()
+    by_t = result.sort("tscore", descending=True)["collocate"].to_list()
 
     assert by_pmi.index("sly") < by_pmi.index("the")
     assert by_t.index("the") < by_t.index("sly")
@@ -224,41 +198,34 @@ def test_measures_rank_differently() -> None:
     ],
 )
 def test_bad_arguments(kwargs: dict, message: str) -> None:
-    args = {"expr": "token", "method": "ll"} | kwargs
+    args = {"expr": "token", "method": "loglik"} | kwargs
     with pytest.raises(ValueError, match=message):
         collocations(fox(), **args)
 
 
-# --- Measures of the caller's own ---------------------------------------------
+def test_logratio_compares_windows_with_the_rest() -> None:
+    # Four of the five adjectives fall in the 7 window positions, and the
+    # fifth among the 8 tokens outside them.
+    result = collocations(fox(), "pos", "logratio", window=2, min_freq=1)
+    scores = dict(zip(result["collocate"], result["logratio"]))
 
-# The eight built-ins that are plain functions of the four counts. 'freq' is a
-# bare column reference and has no function form, so it is left out.
-BUILTIN_FUNCTIONS = [
-    ("pmi", pmi),
-    ("mi3", mi3),
-    ("logdice", logdice),
-    ("ll", loglik),
-    ("chisq", chisq),
-    ("tscore", tscore),
-    ("zscore", zscore),
-    ("minsens", minsens),
-]
+    assert scores["JJ"] == pytest.approx(math.log2((4 / 7) / (1 / 8)))
 
 
-@pytest.mark.parametrize(
-    "method,function", BUILTIN_FUNCTIONS, ids=[m for m, _ in BUILTIN_FUNCTIONS]
-)
-def test_builtin_function_matches_its_name(method: str, function) -> None:
-    """Passing a measure's function ranks exactly as naming it does."""
-    by_name = collocations(fox(), "token", method, window=2, min_freq=1)
-    by_function = collocations(fox(), "token", function, window=2, min_freq=1)
-
-    assert by_function.columns[-1] == function.__name__
-    # Keyed by collocate: equal scores tie, and ties do not sort predictably.
-    scored = dict(zip(by_function["collocate"], by_function[function.__name__]))
-    assert scored == pytest.approx(
-        dict(zip(by_name["collocate"], by_name[BUILTINS[method].meta.output_name()]))
+def test_impossible_collocate_comes_last() -> None:
+    # "b" sits in the windows of both matches, so it is counted twice there but
+    # occurs once in the corpus: a table no measure has a value for.
+    corpus = pl.DataFrame({"token": "fox b fox c d e f".split()})
+    result = collocations(
+        search(corpus, "fox"), "token", "loglik", window=2, min_freq=1
     )
+
+    assert result["collocate"].to_list()[-1] == "b"
+    assert result["loglik"].to_list()[-1] is None
+    assert result["loglik"].null_count() == 1
+
+
+# --- Measures of the caller's own ---------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -275,22 +242,24 @@ def test_own_measure_names_its_column(measure, column: str) -> None:
 
 
 def test_own_measure_beside_builtins() -> None:
-    result = collocations(fox(), "token", ["ll", jaccard, "pmi"], window=2, min_freq=1)
+    result = collocations(
+        fox(), "token", ["loglik", jaccard, "pmi"], window=2, min_freq=1
+    )
 
     # Columns in the order asked for, ranked by the first of them.
     assert result.columns == [
         "collocate",
         "freqs",
         "range",
-        "LogLik",
+        "loglik",
         "jaccard",
-        "PMI",
+        "pmi",
     ]
-    assert result["LogLik"].to_list() == sorted(result["LogLik"], reverse=True)
+    assert result["loglik"].to_list() == sorted(result["loglik"], reverse=True)
 
 
 def test_own_measure_ranks_when_it_comes_first() -> None:
-    result = collocations(fox(), "token", [jaccard, "ll"], window=2, min_freq=1)
+    result = collocations(fox(), "token", [jaccard, "loglik"], window=2, min_freq=1)
 
     assert result["jaccard"].to_list() == sorted(result["jaccard"], reverse=True)
 
@@ -305,20 +274,20 @@ def test_own_measure_ranks_when_it_comes_first() -> None:
             "would be called 'range'",
         ),
         (
-            lambda f12, f1, f2, n: (f12 / f1).alias("LogLik"),
-            "would be called 'LogLik'",
+            lambda f12, f1, f2, n: (f12 / f1).alias("loglik"),
+            "would be called 'loglik'",
         ),
     ],
     ids=["unnamed", "not an expression", "reserved column", "clashes with builtin"],
 )
 def test_bad_own_measure(measure, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        collocations(fox(), "token", ["ll", measure], window=2, min_freq=1)
+        collocations(fox(), "token", ["loglik", measure], window=2, min_freq=1)
 
 
 def test_min_range_needs_file_ids() -> None:
     with pytest.raises(ValueError, match="no file ids"):
-        collocations(fox(file_id_column=None), "token", "ll", min_range=2)
+        collocations(fox(file_id_column=None), "token", "loglik", min_range=2)
 
 
 @pytest.mark.parametrize(
@@ -331,12 +300,12 @@ def test_min_range_needs_file_ids() -> None:
 )
 def test_needs_search_results(results, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        collocations(results, "token", "ll")
+        collocations(results, "token", "loglik")
 
 
 def test_matches_the_measure_computed_by_hand() -> None:
     # One value end to end, so the plumbing is pinned to a number and not
-    # only to the measure it calls: "quick", f12=2, f1=7, f2=2, n=15.
+    # only to the measure it calls: "quick", f12=2, f1=2, f2=7, n=15.
     result = collocations(fox(), "token", "logdice", window=2, min_freq=2)
 
-    assert result["LogDice"].item() == pytest.approx(14 + math.log2(2 * 2 / (7 + 2)))
+    assert result["logdice"].item() == pytest.approx(14 + math.log2(2 * 2 / (2 + 7)))

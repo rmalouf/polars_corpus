@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The association measures read the `freqs` struct that `crosstab`,
+  `collocates`, `collocations` and `keywords` return, from a column named
+  `freqs` by default, and name their column after themselves:
+  `table.with_columns(plc.loglik(), plc.logratio())`. Settings are keyword
+  arguments: `plc.chisq(yates=True)`, `plc.logratio(discount=0)`,
+  `plc.smp(k=100)`. Counts held in four columns of their own go in as
+  `pl.struct(f12=..., f1=..., f2=..., n=...)`.
+- Each measure has one name, shared by its function, its `method` string and
+  its column: `method="ll"` is now `"loglik"`, and the columns `LogLik`,
+  `LogDice`, `PMI`, `%DIFF` and so on are now `loglik`, `logdice`, `pmi`,
+  `pctdiff`.
+- `keywords` and `collocations` take a measure expression as a `method`, such
+  as `plc.smp(k=100)`, and `keywords` takes a list of methods.
+- `collocates` and `collocations` swap `f1` and `f2`: `f1` is the collocate's
+  corpus frequency and `f2` the number of window positions, the layout of
+  `keywords` and of `crosstab(word, part)`. `collocations` now offers `bic`,
+  `logratio`, `pctdiff` and `oddsratio`, with the windows as the target corpus.
+- A table with a negative cell gives null from every measure, and `keywords`
+  and `collocations` sort null scores last.
+
+### Removed
+
+- The `.corpus` measure methods on expressions: `pl.col("freqs").corpus.loglik()`
+  is now `plc.loglik()`.
+- `keywords(k=...)`: pass `method=plc.smp(k=...)` instead.
+
+### Fixed
+
+- `smp` compares frequencies per million words, as Kilgarriff defines it, not
+  raw counts, which were only right for two corpora of the same size.
+- A collocate counted in more windows than it occurs in the corpus, as
+  overlapping windows around a frequent node word allow, no longer gets a NaN
+  `loglik` that sorts to the top of the ranking.
+
 ## [0.2.1] - 2026-11-28
 
 ### Added

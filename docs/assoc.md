@@ -1,5 +1,17 @@
 # Association metrics
 
+Every measure reads the four counts of a 2×2 table from a `freqs` struct, the
+one that `crosstab`, `collocates`, `collocations` and `keywords` return, and
+names its column after itself. Scoring a table is one call to `with_columns`:
+
+```python
+table = plc.crosstab(corpus, "lemma", "genre")
+table.with_columns(plc.loglik(), plc.logratio()).sort("loglik", descending=True)
+```
+
+Counts held in four columns of their own go in as
+`pl.struct(f12=..., f1=..., f2=..., n=...)`.
+
 ::: polars_corpus.assoc.bic
 ::: polars_corpus.assoc.chisq
 ::: polars_corpus.assoc.crosstab

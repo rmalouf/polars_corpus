@@ -391,9 +391,10 @@ class _SearchResultsBase:
         """Count the words in the windows around the matches, against the corpus.
 
         One row per word found in the windows, with the four counts an
-        association measure reads: `f12` how often it fell in one, `f1` the
-        context tokens the windows held between them, `f2` its frequency in
-        the corpus and `n` the corpus size. `span` is the words to take on
+        association measure reads: `f12` how often it fell in one, `f1` its
+        frequency in the corpus, `f2` the context tokens the windows held
+        between them and `n` the corpus size. That is how `crosstab` lays
+        out a word against a part of the corpus, with the windows as the part. `span` is the words to take on
         each side, or None to take whole chunks of `chunk_column`. Given a
         `file_id_column`, a `range` column counts the files it collocated in.
 
@@ -431,7 +432,7 @@ class _SearchResultsBase:
             .drop_nulls("collocate")
         )
         counts = (
-            hits.group_by("collocate").agg(aggs).with_columns(f1=pl.col("f12").sum())
+            hits.group_by("collocate").agg(aggs).with_columns(f2=pl.col("f12").sum())
         )
 
         totals = (
@@ -440,8 +441,8 @@ class _SearchResultsBase:
             .select(expr)
             .drop_nulls()
             .group_by(name)
-            .agg(pl.len().alias("f2"))
-            .with_columns(n=pl.col("f2").sum())
+            .agg(pl.len().alias("f1"))
+            .with_columns(n=pl.col("f1").sum())
         )
         return counts.join(totals, left_on="collocate", right_on=name, how="left")
 
@@ -498,8 +499,8 @@ class _SearchResultsBase:
               measures expect:
 
                 - `f12` : times the word fell in a window
-                - `f1` : number of window positions available
-                - `f2` : the word's frequency in the whole corpus
+                - `f1` : the word's frequency in the whole corpus
+                - `f2` : number of window positions available
                 - `n` : number of tokens in the corpus, counting only those
                   `expr` reads a value from
 
@@ -511,15 +512,17 @@ class _SearchResultsBase:
 
         Notes
         -----
-        The struct has the same layout `crosstab` produces, so the association
-        measures take it as it comes.
+        The struct is laid out as `crosstab` lays out a word against a part of
+        the corpus, with the windows as the part. The association measures
+        take it as it comes, and `logratio` compares how common a word is in
+        the windows with how common it is in the rest of the corpus.
 
-        `f1` counts the context tokens the windows actually held, so a window
+        `f2` counts the context tokens the windows actually held, so a window
         truncated at a file boundary contributes only what it reached.
 
         A word in the windows of two nearby matches is counted once for each,
         so overlapping windows count their shared words twice. A word's `f12`
-        can therefore come out higher than its corpus frequency `f2`.
+        can therefore come out higher than its corpus frequency `f1`.
 
         Examples
         --------
@@ -529,9 +532,7 @@ class _SearchResultsBase:
         >>> results.collocates("token", chunk_column="sentence_tag")
         >>> # Rank the collocates by how strongly they attract the search term:
         >>> collocs = results.collocates("token")
-        >>> collocs.with_columns(ll=pl.col("freqs").corpus.loglik()).sort(
-        ...     "ll", descending=True
-        ... )
+        >>> collocs.with_columns(plc.loglik()).sort("loglik", descending=True)
         """
         span = _window_span(window, chunk_column)
         _check_count(min_freq, "min_freq", " Use min_freq=0 to keep them all.")
@@ -1438,7 +1439,7 @@ def collocates(
     Examples
     --------
     >>> collocs = collocates(results, "token", window=3)
-    >>> collocs.with_columns(ll=pl.col("freqs").corpus.loglik())
+    >>> collocs.with_columns(plc.loglik(), plc.logdice())
     """
     return search_results.collocates(expr, window, chunk_column, min_freq, freqs_name)
 

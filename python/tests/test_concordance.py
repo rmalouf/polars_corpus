@@ -477,11 +477,11 @@ class TestCollocates:
 
         # "the" is in the window of both matches, twice for each.
         assert by_token["the"]["f12"] == 4
-        # f1 is the window positions the matches ask for: 2 matches * 2 * 2.
-        assert by_token["the"]["f1"] == 8
-        # f2 is the corpus frequency of the collocate, n the corpus size.
-        assert by_token["the"]["f2"] == 4
+        # f1 is the corpus frequency of the collocate, n the corpus size.
+        assert by_token["the"]["f1"] == 4
         assert by_token["the"]["n"] == 14
+        # f2 is the window positions the matches ask for: 2 matches * 2 * 2.
+        assert by_token["the"]["f2"] == 8
 
     def test_min_freq(self, results):
         kept = results.collocates("token", window=2, min_freq=4)
@@ -527,7 +527,7 @@ class TestCollocates:
 
         # Everything in each chunk but the matched token: 4 + 2.
         assert set(colloc["collocate"]) == {"a", "b", "c", ".", "d", "e"}
-        assert set(colloc["f1"]) == {6}
+        assert set(colloc["f2"]) == {6}
 
     def test_several_columns_rejected(self, results):
         with pytest.raises(ValueError, match="must name a single column"):

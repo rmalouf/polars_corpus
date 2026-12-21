@@ -8,7 +8,7 @@ from typing import cast, Literal, Optional, Union
 import polars as pl
 from polars._typing import IntoExprColumn
 
-from ._typing import IntoExpr, Measure, T_Frame
+from ._typing import IntoExpr, Method, T_Frame
 
 
 __all__ = ["ngrams", "proportion", "is_letters"]
@@ -237,40 +237,39 @@ def check_choices(
     return list(dict.fromkeys(check_choice(item, options, param) for item in value))
 
 
-def check_measure(
-    value: object, options: Sequence[str], param: str = "method"
-) -> str | Measure:
-    """Match `value` against `options`, or pass a user-written measure through.
-
-    A callable is taken as a measure of the caller's own and returned unchanged;
-    anything else is normalized as `check_choice` normalizes it.
-    """
-    if callable(value):
-        return cast(Measure, value)
-    return check_choice(value, options, param)
-
-
 def check_measures(
     value: object, options: Sequence[str], param: str = "method"
-) -> list[str | Measure]:
+) -> list[Method]:
     """Match `value`, one measure or a list of them, against `options`.
 
-    As `check_choices`, but a callable item passes through as a measure of the
-    caller's own. Repeats are dropped, keeping the order asked for.
+    A name is normalized as `check_choice` normalizes it. An expression or a
+    function passes through as a measure of the caller's own. Repeats of a name
+    or a function are dropped, keeping the order asked for. Expressions cannot
+    be compared, so two alike are left for the clash of their column names to
+    catch.
     """
-    if isinstance(value, str) or callable(value):
-        return [check_measure(value, options, param)]
+    if isinstance(value, (str, pl.Expr)) or callable(value):
+        value = [value]
     if not isinstance(value, (list, tuple)):
         raise ValueError(
-            f"{param} must be one of {', '.join(options)}, a function, or a "
-            f"list of them; got {type(value).__name__}"
+            f"{param} must be one of {', '.join(options)}, an expression, a "
+            f"function, or a list of them; got {type(value).__name__}"
         )
     if not value:
         raise ValueError(
             f"{param} is empty; name at least one of: {', '.join(options)}"
         )
-    # remove duplicate methods
-    return list(dict.fromkeys(check_measure(item, options, param) for item in value))
+    measures: list[Method] = []
+    seen = set()
+    for item in value:
+        if isinstance(item, pl.Expr):
+            measures.append(item)
+            continue
+        measure = item if callable(item) else check_choice(item, options, param)
+        if measure not in seen:
+            seen.add(measure)
+            measures.append(measure)
+    return measures
 
 
 def ngrams(n: int, in_expr: IntoExpr, as_str: bool = True) -> pl.Expr:

@@ -4,19 +4,8 @@ from typing import Optional
 
 import polars as pl
 
-from ._typing import IntoExpr, Measure
-from .assoc import (
-    FREQS,
-    _apply_measure,
-    chisq,
-    logdice,
-    loglik,
-    mi3,
-    minsens,
-    pmi,
-    tscore,
-    zscore,
-)
+from ._typing import IntoExpr, Method
+from .assoc import FREQS, MEASURES, _measure_exprs
 from .search import LazySearchResults, SearchResults, _window_span
 from .utils import _check_count, as_expr, check_expr, check_measures
 
@@ -24,24 +13,18 @@ __all__ = [
     "collocations",
 ]
 
-# The measures on offer, each aliased with the column it is reported in.
-MEASURES = {
-    "freq": pl.col("f12").alias("freq"),
-    "pmi": pmi(*FREQS).alias("PMI"),
-    "mi3": mi3(*FREQS).alias("MI3"),
-    "logdice": logdice(*FREQS).alias("LogDice"),
-    "ll": loglik(*FREQS).alias("LogLik"),
-    "chisq": chisq(*FREQS).alias("ChiSq"),
-    "tscore": tscore(*FREQS).alias("TScore"),
-    "zscore": zscore(*FREQS).alias("ZScore"),
-    "minsens": minsens(*FREQS).alias("MinSens"),
+# The measures collocations() offers by name: every built-in measure, and the
+# raw frequency in the windows.
+NAMED = {
+    "freq": pl.col("freqs").struct.field("f12").alias("freq"),
+    **{name: measure() for name, measure in MEASURES.items()},
 }
 
 
 def collocations(
     results: SearchResults | LazySearchResults,
     expr: IntoExpr,
-    method: str | Measure | list[str | Measure],
+    method: Method | list[Method],
     window: int | tuple[int, int] = 5,
     chunk_column: Optional[str] = None,
     min_freq: int = 5,
@@ -65,23 +48,32 @@ def collocations(
         Column name or expression identifying the collocates (e.g. token or
         lemma). It must produce a single column, though that column may be a
         struct: `pl.struct("lemma", "pos")` collocates on the pair.
-    method : str | callable | list
-        [Association metric](assoc.md) to rank the collocates by, or a list of
-        them to compute together:
+    method : str | Expr | callable | list
+        [Association measure](assoc.md) to rank the collocates by, or a list
+        of them to compute together. A name gives the measure with its default
+        settings, in a column of the same name:
 
+        - 'bic' : Bayes factor BIC, log-likelihood penalized by corpus size
         - 'chisq' : Pearson's chi-squared (χ²)
         - 'freq' : raw frequency in the windows, no association measure
-        - 'll' : Log-likelihood ratio (G²)
         - 'logdice' : log-Dice, comparable across corpora of different sizes
-        - 'mi3' : MI3, which pulls the ranking back towards frequent ones
+        - 'loglik' : Log-likelihood ratio (G²)
+        - 'logratio' : Hardie's log ratio, the windows against the rest of
+          the corpus
+        - 'mi3' : MI3, which pulls the ranking back towards frequent words
         - 'minsens' : Minimum sensitivity
+        - 'oddsratio' : Odds ratio
+        - 'pctdiff' : %DIFF, the log ratio as a percentage
         - 'pmi' : Pointwise Mutual Information, which favors rare words
         - 'tscore' : t-score, which favors frequent words
         - 'zscore' : z-score
 
-        `method` can also be a `Callable` which takes the four counts `f12`,
-        `f1`, `f2` and `n` described under `Returns`. It receives them as
-        Polars expressions and returns one expression.
+        A measure with settings of its own is passed as the expression its
+        function returns, such as `plc.logratio(discount=0)`.
+
+        `method` can also be a function of your own. It is given the four
+        counts `f12`, `f1`, `f2` and `n` described under `Returns` as Polars
+        expressions, and returns one expression.
     window : int or (int, int), default 5
         Words to take on each side of a match. A pair takes that many to the
         left and to the right, so `(0, 5)` collects only what follows a match
@@ -109,22 +101,23 @@ def collocations(
           from, laid out as `crosstab` lays them out:
 
           - `f12` : times the word fell in a window
-          - `f1` : number of window positions filled
-          - `f2` : the word's frequency in the whole corpus
+          - `f1` : the word's frequency in the whole corpus
+          - `f2` : number of window positions filled
           - `n` : number of tokens in the corpus, counting only those
             `expr` reads a value from
 
         - `range` : number of distinct files the word collocated in, present
           when the results carry file ids
-        - one column per measure, in the order asked for: `freq`, `PMI`,
-          `MI3`, `LogDice`, `LogLik`, `ChiSq`, `TScore`, `ZScore` or
-          `MinSens`
+        - one column per measure, in the order asked for, named as the
+          measure is: `loglik`, `logdice`, `freq` and so on
+
+        Rows the first measure gives no value for come last.
 
     Raises
     ------
     ValueError
-        If `method` is not one of the measures listed above, a function, or
-        a list of them; if `window` reaches no token on either side; if
+        If `method` is not one of the measures listed above, an expression,
+        a function, or a list of them; if `window` reaches no token on either side; if
         `min_freq` or `min_range` is negative; if `results` is None or is
         not what `search` or `search_cqp` returned; if `expr` does not
         resolve to a single column of the corpus; if a measure of your own
@@ -145,10 +138,11 @@ def collocations(
     -----
     A word in the windows of two nearby matches is counted once for each, so
     overlapping windows count their shared words twice. A word's `f12` can
-    therefore come out higher than its corpus frequency `f2`.
+    therefore come out higher than its corpus frequency `f1`. Such a word
+    gets null from every measure but 'freq', and is sorted last.
 
-    The matched words themselves are don't count as collocates of the match
-    they belong to, but a second occurrence of the node word nearby does.
+    The matched words themselves don't count as collocates of the match they
+    belong to, but a second occurrence of the node word nearby does.
 
     Examples
     --------
@@ -158,20 +152,22 @@ def collocations(
     >>> # Several measures side by side, to see where they disagree:
     >>> plc.collocations(results, "lemma", ["pmi", "tscore", "logdice"])
     >>> # Colligation: the parts of speech a word keeps company with
-    >>> plc.collocations(results, "pos", "ll")
+    >>> plc.collocations(results, "pos", "loglik")
     >>> # Lemma and tag together, so "spend_VERB" is its own collocate:
-    >>> plc.collocations(results, pl.struct("lemma", "pos"), "ll")
+    >>> plc.collocations(results, pl.struct("lemma", "pos"), "loglik")
     >>> # Only what follows the match, and only within its sentence:
-    >>> plc.collocations(results, "lemma", "ll", window=(0, 5))
-    >>> plc.collocations(results, "lemma", "ll", chunk_column="sentence_tag")
+    >>> plc.collocations(results, "lemma", "loglik", window=(0, 5))
+    >>> plc.collocations(results, "lemma", "loglik", chunk_column="sentence_tag")
     >>> # Drop collocations that come from just a handful of texts:
-    >>> plc.collocations(results, "lemma", "ll", min_freq=10, min_range=5)
+    >>> plc.collocations(results, "lemma", "loglik", min_freq=10, min_range=5)
+    >>> # How much more common each word is near the match than elsewhere:
+    >>> plc.collocations(results, "lemma", ["logratio", "loglik"], min_freq=10)
     >>> # A measure of your own, ranked beside one that ships:
     >>> def jaccard(f12, f1, f2, n):
     ...     return f12 / (f1 + f2 - f12)
-    >>> plc.collocations(results, "lemma", ["ll", jaccard])
+    >>> plc.collocations(results, "lemma", ["loglik", jaccard])
     """
-    methods = check_measures(method, tuple(MEASURES))
+    methods = check_measures(method, tuple(NAMED))
     span = _window_span(window, chunk_column)
     _check_count(min_freq, "min_freq", " Use min_freq=0 to keep them all.")
     _check_count(min_range, "min_range")
@@ -193,6 +189,16 @@ def collocations(
             "results have no file ids to count."
         )
 
+    columns = [
+        pl.col("collocate"),
+        pl.struct(pl.col(FREQS).cast(pl.UInt64)).alias("freqs"),
+    ]
+    if file_id_column is not None:
+        columns.append(pl.col("range"))
+    exprs = _measure_exprs(
+        methods, NAMED, [column.meta.output_name() for column in columns]
+    )
+
     result = results._collocate_counts(
         term, term_name, span, chunk_column, file_id_column
     )
@@ -201,30 +207,9 @@ def collocations(
     if min_range:
         result = result.filter(pl.col("range") >= min_range)
 
-    # The built-ins are aliased in `MEASURES` and a measure of the caller's own
-    # is aliased by `_apply_measure`, so each expression carries its own name.
-    exprs = [
-        MEASURES[m] if isinstance(m, str) else _apply_measure(m, *FREQS)
-        for m in methods
-    ]
-    columns = [
-        pl.col("collocate"),
-        pl.struct(pl.col(FREQS).cast(pl.UInt64)).alias("freqs"),
-    ]
-    if file_id_column is not None:
-        columns.append(pl.col("range"))
-    columns += exprs
-
-    names = [column.meta.output_name() for column in columns]
-    taken = [name for name in names if names.count(name) > 1]
-    if taken:
-        raise ValueError(
-            f"two columns of the result would be called {sorted(set(taken))[0]!r}. "
-            "Alias the measure that names it, e.g. .alias('my_measure')"
-        )
-
-    result = result.select(*columns).sort(
-        by=exprs[0].meta.output_name(), descending=True
+    result = (
+        result.select(columns)
+        .with_columns(exprs)
+        .sort(exprs[0].meta.output_name(), descending=True, nulls_last=True)
     )
-
     return result.collect(engine="streaming")

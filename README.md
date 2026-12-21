@@ -53,7 +53,7 @@ plc.keywords(
     corpus.filter(pl.col("category") == "news"),
     corpus.filter(pl.col("category") != "news"),
     word,
-    "ll",
+    "loglik",
 )
 plc.dispersion(corpus, word, ["range", "dp"])
 ```
@@ -74,7 +74,8 @@ corpus.corpus.search("america").concordance("token", window=2)
 - **Association measures**: PMI, MI3, log-Dice, t-score, z-score,
   log-likelihood, chi-squared, minimum sensitivity, simple maths, BIC, log
   ratio, %DIFF, odds ratio, Welch's t-test. Used by `collocations` and
-  `keywords`.
+  `keywords`, or added to any `crosstab` with `with_columns`:
+  `plc.crosstab(corpus, "lemma", "genre").with_columns(plc.loglik(), plc.logratio())`.
 - **Dispersion**: range, SD, CV, Juilland's D, Gries's DP, Burch's DA.
 - **Lexical diversity**: TTR, MSTTR, MTLD, Yule's K, vocabulary growth,
   frequency spectrum.
