@@ -45,10 +45,9 @@ def check_expr(frame, expr, name="corpus", param="expr"):
     """
 ```
 
-`dispersion.py`, `keywords.py`, `lexical.py`, `assoc.py` and `visualizations.py`
-are the original exemplars. `search.py`, `matcher.py`, `view.py`, `chunk.py`,
-`convert.py` and `cqp_parser.py` were brought to this style in a later pass and
-read as exemplars too.
+`dispersion.py`, `keywords.py`, `lexical.py`, `assoc.py`, `visualizations.py`,
+`search.py`, `matcher.py`, `view.py`, `chunk.py`, `convert.py` and
+`cqp_parser.py` are the exemplars.
 
 ## Summary line
 
@@ -73,10 +72,8 @@ wondering whether this is something they have to care about.
 
 ## Write plainly
 
-The prose is instructions, not literature. Two rewrites in one session were
-rejected for the same fault: reading well while hiding what the function does.
-Elegant phrasing is not a defence. The second was described as "more poetic but
-extremely confusing".
+The prose is instructions, not literature. Elegant phrasing that hides what the
+function does is a fault, however well it reads.
 
 **Keep the mechanical rule.** If the person who wrote the function could not
 reconstruct its behavior from the description, the description has failed.
@@ -117,8 +114,7 @@ columns are found by appending `_left_context` and `_right_context` to it.
 Defaults to the first matched column in `df`.
 ```
 
-**One idea per sentence.** The habits to watch for, all of which shipped in
-that session:
+**One idea per sentence.** The habits to watch for:
 
 - Collective nouns for a group of columns: "trio", "set", "family".
 - A noun elided out of a phrase: "the first the concordance holds".
@@ -158,8 +154,7 @@ return entry that goes.
 `Parameters`, `Returns`, `Raises`, `Warns`, `See Also`, `Notes`, `References`,
 `Examples`. Include a section only when it has something to say. This is the
 numpydoc order -- `See Also` comes before `Notes`
-([numpydoc format](https://numpydoc.readthedocs.io/en/latest/format.html)),
-and an earlier pass had it wrong.
+([numpydoc format](https://numpydoc.readthedocs.io/en/latest/format.html)).
 
 ### Parameters
 
@@ -170,7 +165,7 @@ corpus : DataFrame | LazyFrame
 expr : IntoExpr
 alt : {'greater', 'less', 'twosided'}, default 'twosided'
 method : str | list of str
-method : str | callable | list
+method : str | Expr | callable | list
 min_freq : int, default 0
 ax : Axes, optional
 **kwargs
@@ -182,9 +177,9 @@ ax : Axes, optional
   the braces as a choice set, drops anything written after the closing brace,
   and renders the first choice as a `default:` whether or not the parameter has
   one. So `{'chisq', ..., 'ttest'} or callable` loses the `or callable` and
-  gains a `default: 'chisq'` that does not exist. A parameter that also takes a
-  function gets `str | callable` (`keywords`) or `str | callable | list`
-  (`collocations`), with the choices as a bullet list below. A parameter
+  gains a `default: 'chisq'` that does not exist. A parameter that also takes an
+  expression or a function gets `str | Expr | callable | list` (`keywords`,
+  `collocations`), with the choices as a bullet list below. A parameter
   that takes only strings keeps `str | list of str` (`dispersion`).
 - `default X` for a value the reader would want to know; `optional` when the
   default is "not given" and the body explains what happens then.
@@ -290,34 +285,33 @@ reference for the query language. Examples you add or edit *there* run under
 
 Markdown works in docstrings. Link to a docs page by filename:
 `[Association metric](assoc.md)`. Pages live in `docs/`; check the target
-exists before linking. Sphinx roles do not render under mkdocstrings --
-`:func:` came out as literal text in an early draft. Plain backticks instead.
+exists before linking. Sphinx roles such as `:func:` do not render under
+mkdocstrings; use plain backticks instead.
 
 ## Running a module-wide pass
 
 Cleaning a module of near-identical functions, as the association measures
 were cleaned:
 
-1. One `replaceAll` per uniform block -- the shared `Parameters` text, the
+1. One replace-all edit per uniform block -- the shared `Parameters` text, the
    `Returns` shape, the `Raises` entry -- then the per-function bits
    (summary, opening paragraph, `Notes`) individually.
-2. Keep the `oldString` of a `replaceAll` to the region that is identical in
+2. Keep the text a replace-all matches to the region that is identical in
    *every* function. One variant entry later in the block (`n` marked
    not-used in `logdice`) makes the whole match miss that function and
    leaves old prose sitting next to new. After the pass, `rg` for a phrase
    from the old wording to catch the silent misses.
-3. An edit whose `oldString` starts at the docstring opening can mangle a
-   raw string: `r"""` became `r    """`, a syntax error, four times in one
-   pass. Either include the `r` in the `oldString`, or syntax-check the file
-   when done: `python -c "import ast; ast.parse(open(f).read())"`.
+3. An edit that starts at the docstring opening can mangle a raw string:
+   `r"""` becomes `r    """`, a syntax error. Include the `r` in the matched
+   text, and run `ruff check` on the file when done; it reports syntax errors.
 4. Reference lists get normalized: issue numbers included, page ranges
    hyphenated -- en-dashes ride in from copied citations.
 
 ## Check the claims
 
 Check every statement about behavior against the code, or run it, before
-writing it. One rewrite pass that read well shipped four false claims, each of
-which a few seconds at the REPL settled:
+writing it. Claims that read well and were false, each of which a few seconds
+at the REPL settles:
 
 - "in corpus order" for `concordance` -- untrue once `sample` or `shuffle` has
   reordered the matches.
@@ -381,6 +375,6 @@ After writing, confirm:
 9. `mkdocs build --strict` adds no warnings, and the sections render as sections
    rather than prose. Nested bullet lists under a `Returns` entry do work, and
    beat a semicolon list inside an em-dash aside.
-10. The file still parses after docstring edits: `python -c "import ast;
-    ast.parse(open(f).read())"`.
-11. A `replaceAll` pass left no old wording behind: `rg` for a phrase from it.
+10. The file still parses after docstring edits: `ruff check` reports no syntax
+    errors.
+11. A replace-all pass left no old wording behind: `rg` for a phrase from it.

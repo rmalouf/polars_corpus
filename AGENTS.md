@@ -52,7 +52,8 @@ The package supports Simple (BNCweb-style) and CQP query syntaxes. See
 grammar in `cqp_parser.py` and the `search_cqp()` docstring cover the other.
 
 ## Coding Standards
-- Use numpy-style docstrings. Keep them minimal, focused on API usage
+- Use numpy-style docstrings: full sections for public functions, a sentence or
+  two for internal helpers. Focus on API usage
 - Use **parameterized tests** when possible
 - Avoid code bloat - keep implementations focused
 - **Avoid gratuitous defensive programming**: validate inputs at public APIs and
@@ -83,6 +84,11 @@ def analyze(corpus, expr, method="loglik", file_id_column="file_id"):
 Read only the columns the arguments name, so corpora annotated differently
 still work together and column errors surface here rather than out of a
 query plan.
+
+When file ids are optional, default to `file_id_column=AUTO` and call
+`resolve_file_id(lf, file_id_column)` in place of `check_columns`, as
+`frequency.py` does. It uses `file_id` if the frame has it, and otherwise
+returns `None`.
 
 A function that can only work eagerly (principle 4) opens with
 `as_eager(corpus)` in place of `as_corpus`, and has no `collect_like` to

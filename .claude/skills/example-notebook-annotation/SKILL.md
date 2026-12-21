@@ -34,7 +34,7 @@ before drafting.
    only visible from what it feeds three cells later.
 2. **Read the source** for every library call the notebook makes, in
    `python/polars_corpus/`. Nearly every note makes a claim about behavior, and the
-   notebook cannot be re-run to check one.
+   notebook is not re-run during annotation to check one.
 3. **Reconstruct the arc.** A notebook is three to six moves -- read and normalize
    the corpus, compute the measure, read the result, show what the measure misses,
    reach for a second one. Those seams become `##` headings.
@@ -155,8 +155,8 @@ analysis is and what the notebook works through, and a numbered list of the move
 
 ## Numbers and claims
 
-The notebook cannot be re-run -- `mkdocs.yml` sets `execute: false`, and the corpora
-under `data/` are gitignored and far too large to commit. Every number in the prose
+Do not re-run the notebook while annotating -- `mkdocs.yml` sets `execute: false`,
+and the corpora under `data/` are gitignored and far too large to commit. Every number in the prose
 therefore has to come from the committed output of a cell, and every claim about
 behavior from reading `python/polars_corpus/`. A note that is merely plausible is
 worse than none.
@@ -180,10 +180,10 @@ Extracting them to the scratchpad first also leaves a baseline for the output ch
 below.
 
 Watch for output that has gone stale: a cell whose source was edited after it last
-ran, or whose output records an older signature. `concordance.ipynb` has one, an
-error output naming a keyword argument the current `search()` does not take. Do not
-write prose that explains a stale output as though it were current behavior, and do
-not delete or fix it. Leave it and name it in the report.
+ran, or whose output records an older signature or a variable since rebound. An
+error output whose traceback shows code the cell no longer contains is one sign. Do
+not write prose that explains a stale output as though it were current behavior, and
+do not delete or fix it. Leave it and name it in the report.
 
 Watch too for a figure whose label contradicts the code that drew it -- a `label=` or
 a title naming one text while the cell computes another. Nothing in the image gives
