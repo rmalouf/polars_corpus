@@ -27,6 +27,7 @@ __all__ = [
     "smp",
     "chisq",
     "loglik",
+    "fisher",
     "bic",
     "logratio",
     "pctdiff",
@@ -607,6 +608,72 @@ def loglik(freqs: IntoExpr = "freqs") -> pl.Expr:
     ).alias("loglik")
 
 
+def fisher(freqs: IntoExpr = "freqs") -> pl.Expr:
+    """
+    Measure association with Fisher's exact test.
+
+    The probability, given the margins of the table, of a joint frequency at
+    least as far from what independence predicts as the one observed. It is
+    reported as collostruction strength, the measure of collexeme analysis:
+    $-\\log_{10}$ of the one-tailed p-value, so 2 is p = 0.01 and 3 is
+    p = 0.001. The score is positive when the pair occurs together more often
+    than independence predicts and negative when less.
+
+    Parameters
+    ----------
+    freqs : IntoExpr, default "freqs"
+        Column name or expression giving the counts of the 2×2 table, as the
+        struct `crosstab` produces: `f12` how often the pair occurs, `f1` how
+        often its `x` value occurs, `f2` how often its `y` value occurs, and
+        `n` the grand total. Counts that leave a cell of the table negative,
+        such as an `f12` larger than `f1`, give null.
+
+    Returns
+    -------
+    pl.Expr
+        Expression returning the signed collostruction strength of each pair,
+        in a column named `fisher`.
+
+    Raises
+    ------
+    ValueError
+        If `freqs` is not a column name or a Polars expression.
+
+    Notes
+    -----
+    Given its margins, $f_{12}$ follows a hypergeometric distribution, so the
+    probability of a joint frequency of $k$ is
+
+    $$
+    P(k) = \\frac{\\binom{f_1}{k}\\binom{n - f_1}{f_2 - k}}{\\binom{n}{f_2}}
+    $$
+
+    When $f_{12}$ is at least the expected $e_{12} = f_1\\,f_2 / n$, the
+    p-value sums $P(k)$ for every $k \\ge f_{12}$ and the score is
+    $-\\log_{10} p$. Otherwise it sums $P(k)$ for every $k \\le f_{12}$ and
+    the score is $\\log_{10} p$.
+
+    The logarithm is computed without computing p itself, which falls below
+    the smallest representable number (about $10^{-308}$) for a strongly
+    attracted word in a large corpus. The score stays finite and keeps such
+    words in order.
+
+    References
+    ----------
+    - Pedersen, T. 1996. Fishing for exactness. In *Proceedings of the
+      South-Central SAS Users Group Conference (SCSUG-96)*. Austin, TX.
+    - Stefanowitsch, A. and S. Th. Gries. 2003. Collostructions: Investigating
+      the interaction of words and constructions. *International Journal of
+      Corpus Linguistics* 8(2): 209-243.
+    """
+    return register_plugin_function(
+        plugin_path=LIB,
+        args=list(_counts(freqs)),
+        function_name="py_fisher",
+        is_elementwise=True,
+    ).alias("fisher")
+
+
 def bic(freqs: IntoExpr = "freqs") -> pl.Expr:
     r"""
     Measure association with the Bayes factor BIC.
@@ -981,6 +1048,7 @@ MEASURES: dict[str, Callable[[], pl.Expr]] = {
     for measure in (
         bic,
         chisq,
+        fisher,
         logdice,
         loglik,
         logratio,

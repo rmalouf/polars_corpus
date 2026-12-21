@@ -69,8 +69,8 @@ def _check_variables(value: object, available: list[str]) -> list[str]:
         if name not in available:
             if not available:
                 raise ValueError(
-                    f"the query bound no variables, so there is no {name!r} to "
-                    f"show; write ${name}: in the query to bind it"
+                    f"the query bound no variables, so there is no {name!r}; "
+                    f"write ${name}: in the query to bind it"
                 )
             close = get_close_matches(str(name), available, n=1)
             hint = f" Did you mean {close[0]!r}?" if close else ""
@@ -387,6 +387,7 @@ class _SearchResultsBase:
         span: Optional[tuple[int, int]],
         chunk_column: Optional[str] = None,
         file_id_column: Optional[str] = None,
+        slot: Optional[str] = None,
     ) -> pl.LazyFrame:
         """Count the words in the windows around the matches, against the corpus.
 
@@ -394,25 +395,32 @@ class _SearchResultsBase:
         association measure reads: `f12` how often it fell in one, `f1` its
         frequency in the corpus, `f2` the context tokens the windows held
         between them and `n` the corpus size. That is how `crosstab` lays
-        out a word against a part of the corpus, with the windows as the part. `span` is the words to take on
-        each side, or None to take whole chunks of `chunk_column`. Given a
-        `file_id_column`, a `range` column counts the files it collocated in.
+        out a word against a part of the corpus, with the windows as the part.
+        `span` is the words to take on each side, or None to take whole chunks
+        of `chunk_column`. A `slot` replaces the windows with the tokens that
+        variable bound. Given a `file_id_column`, a `range` column counts the
+        files it collocated in.
 
         `name` is the column `expr` produces, which the concordance names its
-        context columns after.
+        context and binding columns after.
         """
+        if slot is not None:
+            # The slot lies inside the match, so no context is needed.
+            span, chunk_column = (0, 0), None
         conc = self.concordance(
             expr,
             window=0 if span is None else max(span),
             chunk_column=chunk_column,
             metadata=file_id_column,
-            bindings=False,
+            bindings=False if slot is None else slot,
             as_str=False,
         )
 
         left_context = pl.col(f"{name}_left_context")
         right_context = pl.col(f"{name}_right_context")
-        if span is None:
+        if slot is not None:
+            context = pl.col(f"{name}_{slot}")
+        elif span is None:
             context = left_context.list.concat(right_context)
         else:
             context = left_context.list.tail(span[0]).list.concat(
@@ -451,6 +459,7 @@ class _SearchResultsBase:
         expr: IntoExprColumn = "token",
         window: int | tuple[int, int] = 5,
         chunk_column: Optional[str] = None,
+        slot: Optional[str] = None,
         min_freq: int = 5,
         freqs_name: str = "freqs",
     ) -> pl.DataFrame:
@@ -481,6 +490,11 @@ class _SearchResultsBase:
             to the edges of the chunk holding the match rather than a fixed
             number of words; pass a sentence tag column to keep collocates
             within the sentence.
+        slot : str, optional
+            A `$name:` variable of the query. The words it bound are counted
+            in place of the windows, for a collexeme analysis of the words
+            filling a slot of a construction. `window` and `chunk_column` are
+            then ignored.
         min_freq : int, default 5
             Number of times a word must occur in the windows to be reported.
             Association measures are unstable for rare pairs, so the default
@@ -498,9 +512,10 @@ class _SearchResultsBase:
             - `freqs` : a struct of four counts, named as the association
               measures expect:
 
-                - `f12` : times the word fell in a window
+                - `f12` : times the word fell in a window, or filled the slot
                 - `f1` : the word's frequency in the whole corpus
-                - `f2` : number of window positions available
+                - `f2` : number of window positions available, or of tokens
+                  in the slot
                 - `n` : number of tokens in the corpus, counting only those
                   `expr` reads a value from
 
@@ -508,7 +523,8 @@ class _SearchResultsBase:
         ------
         ValueError
             If `window` reaches no token on either side, `min_freq` is
-            negative, or `expr` names more than one column.
+            negative, `expr` names more than one column, or `slot` names a
+            variable the query did not bind.
 
         Notes
         -----
@@ -533,8 +549,11 @@ class _SearchResultsBase:
         >>> # Rank the collocates by how strongly they attract the search term:
         >>> collocs = results.collocates("token")
         >>> collocs.with_columns(plc.loglik()).sort("loglik", descending=True)
+        >>> # The verbs filling the verb slot of the ditransitive:
+        >>> results = plc.search(corpus, "$verb: _VV* _PNP _AT0 _NN1")
+        >>> results.collocates("lemma", slot="verb").with_columns(plc.fisher())
         """
-        span = _window_span(window, chunk_column)
+        span = _window_span(window, chunk_column) if slot is None else None
         _check_count(min_freq, "min_freq", " Use min_freq=0 to keep them all.")
         if isinstance(expr, (list, tuple)):
             raise ValueError(
@@ -542,7 +561,7 @@ class _SearchResultsBase:
                 "them; call collocates() once per column instead"
             )
         counts = self._collocate_counts(
-            expr, output_name(expr), span, chunk_column=chunk_column
+            expr, output_name(expr), span, chunk_column=chunk_column, slot=slot
         )
         return (
             counts.filter(pl.col("f12") >= min_freq)
@@ -1397,6 +1416,7 @@ def collocates(
     expr: IntoExprColumn = "token",
     window: int | tuple[int, int] = 5,
     chunk_column: Optional[str] = None,
+    slot: Optional[str] = None,
     min_freq: int = 5,
     freqs_name: str = "freqs",
 ) -> pl.DataFrame:
@@ -1416,6 +1436,9 @@ def collocates(
     chunk_column : str, optional
         Column of BIO tags. The window then runs to the edges of the chunk
         holding the match rather than a fixed number of words.
+    slot : str, optional
+        A `$name:` variable of the query, whose words are counted in place of
+        the windows. `window` and `chunk_column` are then ignored.
     min_freq : int, default 5
         Times a word must occur in those windows to be reported. Pass 0 to
         keep them all.
@@ -1441,7 +1464,9 @@ def collocates(
     >>> collocs = collocates(results, "token", window=3)
     >>> collocs.with_columns(plc.loglik(), plc.logdice())
     """
-    return search_results.collocates(expr, window, chunk_column, min_freq, freqs_name)
+    return search_results.collocates(
+        expr, window, chunk_column, slot, min_freq, freqs_name
+    )
 
 
 def kwic(position: str | int, column: str = "token") -> pl.Expr:

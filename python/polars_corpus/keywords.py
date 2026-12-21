@@ -62,6 +62,7 @@ def keywords(
 
         - 'bic' : Bayes factor BIC, log-likelihood penalized by corpus size
         - 'chisq' : Pearson's chi-squared (χ²)
+        - 'fisher' : Fisher's exact test, as -log10 of its p-value
         - 'loglik' : Log-likelihood ratio (G²)
         - 'logratio' : Hardie's log ratio, the effect size
         - 'mi3' : MI3, which pulls the ranking back towards frequent words
@@ -73,8 +74,8 @@ def keywords(
         - 'ttest' : Welch's t-test on per-file relative frequencies
         - 'zscore' : z-score
 
-        'loglik', 'chisq' and 'bic' measure the evidence that a word's two
-        frequencies differ, which grows with the size of the corpora.
+        'loglik', 'fisher', 'chisq' and 'bic' measure the evidence that a word's
+        two frequencies differ, which grows with the size of the corpora.
         'logratio', 'oddsratio' and 'pctdiff' measure how large that
         difference is, which does not. The literature expects one of each,
         because a large corpus makes a tiny difference significant.

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `collocations` and `collocates` take a `slot`, the name of a `$name:`
+  variable of the query, and count the words it bound in place of a window:
+  simple collexeme analysis. Distinctive and co-varying collexeme analysis are
+  `keywords` and `crosstab` over concordances; the collocation page shows how.
+- `fisher`, Fisher's exact test as signed collostruction strength
+  (-log10 of the one-tailed p), finite even where p underflows. `keywords` and
+  `collocations` offer it by name.
+
 ### Changed
 
 - The association measures read the `freqs` struct that `crosstab`,

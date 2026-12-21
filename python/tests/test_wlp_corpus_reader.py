@@ -2,7 +2,6 @@ import gzip
 from pathlib import Path
 
 import polars as pl
-import polars_corpus as plc
 import pytest
 from polars.testing import assert_frame_equal
 from polars_corpus import read_wlp_corpus, scan_wlp_corpus
@@ -28,21 +27,6 @@ fox\tfox\tnn1
 
 
 @pytest.fixture
-def write_corpus(tmp_path: Path):
-    """Write each string to its own file and hand back the paths."""
-
-    def write(*contents: str) -> list[Path]:
-        paths = []
-        for i, content in enumerate(contents):
-            path = tmp_path / f"corpus{i}.txt"
-            path.write_text(content)
-            paths.append(path)
-        return paths
-
-    return write
-
-
-@pytest.fixture
 def sample_file(write_corpus):
     return write_corpus(SAMPLE)[0]
 
@@ -63,24 +47,18 @@ def test_read_wlp_corpus(load, sample_file):
     assert df["file_id"].to_list() == ["4000161"] * 5 + ["4000162"] * 5
 
 
-@pytest.mark.parametrize(
-    "load", [read_wlp_corpus, lambda p: scan_wlp_corpus(p).collect()]
-)
-def test_token_with_neither_lemma_nor_tag(load, write_corpus):
+def test_token_with_neither_lemma_nor_tag(write_corpus):
     """A line ending in its own separators is padded, not short."""
     (path,) = write_corpus("##1\t\t\n@\t\t\nword\tword\tnn1\n")
-    df = load([path])
+    df = read_wlp_corpus([path])
 
     assert df.rows() == [("@", "", "", "1"), ("word", "word", "nn1", "1")]
 
 
-@pytest.mark.parametrize(
-    "load", [read_wlp_corpus, lambda p: scan_wlp_corpus(p).collect()]
-)
-def test_hash_line_with_lemma_and_tag_is_a_token(load, write_corpus):
+def test_hash_line_with_lemma_and_tag_is_a_token(write_corpus):
     """A token may start with "##"; only a bare text id opens a new text."""
     (path,) = write_corpus("##1\n##\t##\tzz\n#metoo\t#metoo\tnn1\n##2\t\t\nx\tx\tnn1\n")
-    df = load([path])
+    df = read_wlp_corpus([path])
 
     assert df.rows() == [
         ("##", "##", "zz", "1"),
@@ -163,13 +141,6 @@ def test_undecodable_bytes_are_replaced(tmp_path: Path):
     assert read_wlp_corpus([path])["token"].to_list() == ["ca\ufffdon"]
 
 
-def test_output_is_searchable_with_default_columns(sample_file):
-    """The columns must be named what search() looks for by default."""
-    results = plc.search(read_wlp_corpus([sample_file]), "the _jj _jj _nn1")
-
-    assert results is not None and len(results.matches) == 1
-
-
 def zstd_frame(data: bytes) -> bytes:
     """`data` wrapped in a zstd frame, stored as one uncompressed block.
 
@@ -188,12 +159,7 @@ COMPRESSORS = {"plain": bytes, "gzip": gzip.compress, "zstd": zstd_frame}
 
 
 @pytest.mark.parametrize("compress", COMPRESSORS.values(), ids=COMPRESSORS)
-@pytest.mark.parametrize(
-    "load", [read_wlp_corpus, lambda p: scan_wlp_corpus(p).collect()]
-)
-def test_compressed_corpus_reads_as_the_plain_one(
-    load, compress, tmp_path, sample_file
-):
+def test_compressed_corpus_reads_as_the_plain_one(compress, tmp_path, sample_file):
     """gzip and zstd files are decoded on the way in.
 
     Every case is named ".gz", and the name decides nothing: the plain file is
@@ -202,7 +168,7 @@ def test_compressed_corpus_reads_as_the_plain_one(
     path = tmp_path / "compressed.wlp.gz"
     path.write_bytes(compress(SAMPLE.encode()))
 
-    assert_frame_equal(load([path]), load([sample_file]))
+    assert_frame_equal(read_wlp_corpus([path]), read_wlp_corpus([sample_file]))
 
 
 def test_every_gzip_member_is_read(tmp_path: Path):

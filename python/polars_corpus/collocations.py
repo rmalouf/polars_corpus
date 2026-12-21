@@ -27,6 +27,7 @@ def collocations(
     method: Method | list[Method],
     window: int | tuple[int, int] = 5,
     chunk_column: Optional[str] = None,
+    slot: Optional[str] = None,
     min_freq: int = 5,
     min_range: int = 0,
 ) -> pl.DataFrame:
@@ -38,6 +39,11 @@ def collocations(
     large. Words that the node word attracts occur in the windows
     more often than their own corpus frequency would predict, and come out at
     the top.
+
+    With a `slot`, the words counted are the ones a variable of the query
+    bound rather than the ones around the match. That is simple collexeme
+    analysis: the words a construction attracts into one of its slots, ranked
+    against their frequency in the corpus at large.
 
     Parameters
     ----------
@@ -55,6 +61,8 @@ def collocations(
 
         - 'bic' : Bayes factor BIC, log-likelihood penalized by corpus size
         - 'chisq' : Pearson's chi-squared (χ²)
+        - 'fisher' : Fisher's exact test, the collostruction strength of
+          collexeme analysis
         - 'freq' : raw frequency in the windows, no association measure
         - 'logdice' : log-Dice, comparable across corpora of different sizes
         - 'loglik' : Log-likelihood ratio (G²)
@@ -78,11 +86,14 @@ def collocations(
         Words to take on each side of a match. A pair takes that many to the
         left and to the right, so `(0, 5)` collects only what follows a match
         and `(5, 0)` only what precedes it. At least one side must reach a
-        token. Ignored when `chunk_column` is given.
+        token. Ignored when `chunk_column` or `slot` is given.
     chunk_column : str, optional
         Column of BIO tags, as `concordance` takes. If set, context windows
         won't span chunk boundaries. Pass a sentence tag column to keep
-        collocates within the sentence.
+        collocates within the sentence. Ignored when `slot` is given.
+    slot : str, optional
+        A `$name:` variable of the query, as `results.variables` lists them.
+        The words it bound are counted in place of the windows.
     min_freq : int, default 5
         Minimum number of times a word must occur in the windows to be
         reported.
@@ -100,9 +111,10 @@ def collocations(
         - `freqs` : struct with the four counts the measures are computed
           from, laid out as `crosstab` lays them out:
 
-          - `f12` : times the word fell in a window
+          - `f12` : times the word fell in a window, or filled the slot
           - `f1` : the word's frequency in the whole corpus
-          - `f2` : number of window positions filled
+          - `f2` : number of window positions filled, or of tokens in the
+            slot
           - `n` : number of tokens in the corpus, counting only those
             `expr` reads a value from
 
@@ -118,6 +130,7 @@ def collocations(
     ValueError
         If `method` is not one of the measures listed above, an expression,
         a function, or a list of them; if `window` reaches no token on either side; if
+        `slot` names a variable the query did not bind; if
         `min_freq` or `min_range` is negative; if `results` is None or is
         not what `search` or `search_cqp` returned; if `expr` does not
         resolve to a single column of the corpus; if a measure of your own
@@ -144,6 +157,15 @@ def collocations(
     The matched words themselves don't count as collocates of the match they
     belong to, but a second occurrence of the node word nearby does.
 
+    A slot is counted token by token, so `f2` is the number of constructions
+    only when the slot holds one word. Neither windows nor overlap come into
+    it: each token fills a slot at most once, so `f12` never exceeds `f1`.
+
+    The corpus a collexeme is measured against is every token `expr` reads a
+    value from. Where only some tokens could fill the slot at all, such as
+    the verbs for a verb slot, an expression that is null on the rest counts
+    `f1` and `n` over those alone.
+
     Examples
     --------
     >>> import polars_corpus as plc
@@ -166,9 +188,23 @@ def collocations(
     >>> def jaccard(f12, f1, f2, n):
     ...     return f12 / (f1 + f2 - f12)
     >>> plc.collocations(results, "lemma", ["loglik", jaccard])
+
+    Collexeme analysis, of the verbs the ditransitive attracts:
+
+    >>> results = plc.search(corpus, "$verb: _VV* _PNP _AT0 _NN1")
+    >>> plc.collocations(results, "lemma", ["fisher", "oddsratio"], slot="verb")
+    >>> # Measured against the verbs of the corpus, not all its words:
+    >>> verb = pl.when(pl.col("pos").str.starts_with("VV")).then(pl.col("lemma"))
+    >>> plc.collocations(results, verb, "fisher", slot="verb", min_freq=1)
+
+    References
+    ----------
+    - Stefanowitsch, A. and S. Th. Gries. 2003. Collostructions: Investigating
+      the interaction of words and constructions. *International Journal of
+      Corpus Linguistics* 8(2): 209-243.
     """
     methods = check_measures(method, tuple(NAMED))
-    span = _window_span(window, chunk_column)
+    span = _window_span(window, chunk_column) if slot is None else None
     _check_count(min_freq, "min_freq", " Use min_freq=0 to keep them all.")
     _check_count(min_range, "min_range")
 
@@ -200,7 +236,7 @@ def collocations(
     )
 
     result = results._collocate_counts(
-        term, term_name, span, chunk_column, file_id_column
+        term, term_name, span, chunk_column, file_id_column, slot
     )
     if min_freq:
         result = result.filter(pl.col("f12") >= min_freq)

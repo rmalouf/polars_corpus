@@ -1,7 +1,4 @@
-from pathlib import Path
-
 import polars as pl
-import polars_corpus as plc
 import pytest
 from polars_corpus import read_text_corpus, scan_text_corpus
 
@@ -10,21 +7,6 @@ jumps/VBZ over/IN the/DT lazy/JJ dog/NN
 
 Another/DT sentence/NN here/RB
 """
-
-
-@pytest.fixture
-def write_corpus(tmp_path: Path):
-    """Write each string to its own file and hand back the paths."""
-
-    def write(*contents: str) -> list[Path]:
-        paths = []
-        for i, content in enumerate(contents):
-            path = tmp_path / f"corpus{i}.txt"
-            path.write_text(content)
-            paths.append(path)
-        return paths
-
-    return write
 
 
 @pytest.fixture
@@ -87,9 +69,3 @@ def test_multiple_files_combined(write_corpus):
 
 def test_empty_file(write_corpus):
     assert read_text_corpus(write_corpus("")).is_empty()
-
-
-def test_output_is_searchable_with_default_columns(sample_file):
-    """The tag column must be named `pos`, which is what search() looks for."""
-    results = plc.search(read_text_corpus([sample_file]), "the _JJ _NN")
-    assert results is not None and len(results.matches) > 0

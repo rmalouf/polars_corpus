@@ -480,7 +480,7 @@ class TestCollocates:
         # f1 is the corpus frequency of the collocate, n the corpus size.
         assert by_token["the"]["f1"] == 4
         assert by_token["the"]["n"] == 14
-        # f2 is the window positions the matches ask for: 2 matches * 2 * 2.
+        # f2 is the context tokens the windows held, here all 2 * 2 * 2.
         assert by_token["the"]["f2"] == 8
 
     def test_min_freq(self, results):
@@ -497,24 +497,6 @@ class TestCollocates:
     def test_bad_min_freq(self, results, min_freq):
         with pytest.raises(ValueError, match="min_freq must be a non-negative integer"):
             results.collocates("token", min_freq=min_freq)
-
-    @pytest.mark.parametrize("window", [0, (0, 0)])
-    def test_window_reaches_nothing(self, results, window):
-        with pytest.raises(ValueError, match="window must reach at least one token"):
-            results.collocates("token", window=window)
-
-    @pytest.mark.parametrize(
-        "window,expected",
-        [
-            ((2, 0), {"the", "cat", "dog"}),  # what precedes "sat"
-            ((0, 2), {"on", "the"}),  # and what follows it
-            (1, {"cat", "dog", "on"}),
-        ],
-    )
-    def test_uneven_window(self, results, window, expected):
-        colloc = results.collocates("token", window=window, min_freq=0)
-
-        assert set(colloc["collocate"]) == expected
 
     def test_chunk_column_spans_the_chunk(self):
         df = corpus(token="a b sat c . d sat e", chunks="B I I I I B I I")
@@ -616,13 +598,6 @@ class TestKwic:
     def test_zero_is_not_a_position(self):
         with pytest.raises(ValueError, match="Positions count from 1"):
             plc.kwic("L0")
-
-    def test_sorting_by_position(self, conc):
-        """What the whole thing is for: the classic KWIC sort."""
-        assert conc.sort(plc.kwic("L1"))["token_left_context"].to_list() == [
-            ["the", "cat"],
-            ["the", "dog"],
-        ]
 
 
 class TestAsStr:

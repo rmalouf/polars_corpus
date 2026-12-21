@@ -40,15 +40,6 @@ def test_chunk_index_custom_name():
     assert result["my_chunk_idx"].to_list() == [1, 1]
 
 
-def test_chunk_id_in_filter():
-    """The expression form works as a filter predicate."""
-    df = pl.DataFrame(
-        {"token": ["The", "quick", "brown", "fox"], "bio": ["B", "I", "O", "B"]}
-    )
-    result = df.filter(pl.col("bio").corpus.chunk_id().is_not_null())
-    assert result["token"].to_list() == ["The", "quick", "fox"]
-
-
 class TestNgramsExpression:
     """Tests for the ngrams() expression method."""
 

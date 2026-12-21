@@ -253,30 +253,14 @@ def test_lazy_without_file_ids_is_searched_as_one_chunk(df, file_id_column):
     """Nothing to chunk on, so the corpus is one chunk -- but still out of core."""
     query = '[token="brown"] [token="fox"]'
     lazy = search_cqp(df.lazy(), query, file_id_column)
+    eager = search_cqp(df, query, file_id_column)
 
     assert isinstance(lazy, LazySearchResults)
     assert lazy.concordance("token", window=3).equals(
-        search_cqp(df, query, file_id_column).concordance("token", window=3)
+        eager.concordance("token", window=3)
     )
-
-
-@pytest.mark.parametrize(
-    "df,file_id_column",
-    [
-        pytest.param(FILES, None, id="ids-ignored"),
-        pytest.param(FILES.drop("file_id"), AUTO, id="no-ids-to-find"),
-    ],
-)
-def test_lazy_without_file_ids_tags_spans(df, file_id_column):
-    """One file spanning the corpus, so a match's offsets are its positions."""
-    query = '[token="brown"] [token="fox"]'
-    lazy = search_cqp(df.lazy(), query, file_id_column)
-
-    assert (
-        lazy.with_spans_as_chunks()
-        .collect()
-        .equals(search_cqp(df, query, file_id_column).with_spans_as_chunks())
-    )
+    # One file spanning the corpus, so a match's offsets are its positions.
+    assert lazy.with_spans_as_chunks().collect().equals(eager.with_spans_as_chunks())
 
 
 def test_lazy_without_file_ids_collocates():
@@ -291,21 +275,17 @@ def test_lazy_without_file_ids_collocates():
     )
 
 
-def test_lazy_without_file_ids_ignores_chunk_tokens():
-    """There is no safe place to cut, so the corpus stays one chunk."""
-    query = '[token="fox"] [token="brown"]'
-    # A cut every two tokens would fall straight through this match.
-    results = search_cqp(FILES.lazy(), query, file_id_column=None, chunk_tokens=2)
-
-    assert len(results) == 1
-
-
 def test_lazy_without_file_ids_matches_across_them():
-    """One continuous run of tokens: a match may straddle a file boundary."""
-    query = '[token="fox"] [token="brown"]'
+    """One continuous run of tokens: a match may straddle a file boundary.
 
-    assert search_cqp(FILES.lazy(), query, file_id_column="file_id") is None
-    assert len(search_cqp(FILES.lazy(), query, file_id_column=None)) == 1
+    There is no safe place to cut, so `chunk_tokens` is ignored: a cut every
+    two tokens would fall straight through this match.
+    """
+    query = '[token="fox"] [token="brown"]'
+    lf = FILES.lazy()
+
+    assert search_cqp(lf, query, file_id_column="file_id") is None
+    assert len(search_cqp(lf, query, file_id_column=None, chunk_tokens=2)) == 1
 
 
 def test_named_file_id_column_must_exist():

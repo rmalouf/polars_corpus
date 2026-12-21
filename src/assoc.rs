@@ -8,33 +8,36 @@ use polars::prelude::*;
 use pyo3_polars::derive::polars_expr;
 use serde::Deserialize;
 use statrs::distribution::{ContinuousCDF, StudentsT};
+use statrs::function::gamma::ln_gamma;
+use std::f64::consts::LN_10;
 
-// Dunning's log likelihood (G²)
-
-#[polars_expr(output_type=Float64)]
-fn py_loglik(inputs: &[Series]) -> PolarsResult<Series> {
+/// Apply a measure of the four counts (f12, f1, f2, n) row by row. A null or
+/// non-finite count, or an empty margin, gives null.
+fn map_counts(inputs: &[Series], measure: fn(f64, f64, f64, f64) -> f64) -> PolarsResult<Series> {
     let f12_ca = get_f64_chunked_array(&inputs[0])?;
     let f1_ca = get_f64_chunked_array(&inputs[1])?;
     let f2_ca = get_f64_chunked_array(&inputs[2])?;
     let n_ca = get_f64_chunked_array(&inputs[3])?;
 
-    let ll: Float64Chunked = izip!(f12_ca.iter(), f1_ca.iter(), f2_ca.iter(), n_ca.iter())
-        .map(|(f12, f1, f2, n)| match (f12, f1, f2, n) {
-            (Some(f12), Some(f1), Some(f2), Some(n)) => loglik_row(f12, f1, f2, n),
-            _ => None,
+    let out: Float64Chunked = izip!(f12_ca.iter(), f1_ca.iter(), f2_ca.iter(), n_ca.iter())
+        .map(|(f12, f1, f2, n)| {
+            let (f12, f1, f2, n) = (f12?, f1?, f2?, n?);
+            let finite = f12.is_finite() && f1.is_finite() && f2.is_finite() && n.is_finite();
+            (finite && f12 >= 0.0 && f1 > 0.0 && f2 > 0.0 && n > 0.0)
+                .then(|| measure(f12, f1, f2, n))
         })
         .collect();
-    Ok(ll.into_series())
+    Ok(out.into_series())
 }
 
-fn loglik_row(f12: f64, f1: f64, f2: f64, n: f64) -> Option<f64> {
-    if !f12.is_finite() || !f1.is_finite() || !f2.is_finite() || !n.is_finite() {
-        return None;
-    }
-    if f12 < 0.0 || f1 <= 0.0 || f2 <= 0.0 || n <= 0.0 {
-        return None;
-    }
+// Dunning's log likelihood (G²)
 
+#[polars_expr(output_type=Float64)]
+fn py_loglik(inputs: &[Series]) -> PolarsResult<Series> {
+    map_counts(inputs, loglik_row)
+}
+
+fn loglik_row(f12: f64, f1: f64, f2: f64, n: f64) -> f64 {
     let o11 = f12;
     let o12 = f1 - f12;
     let o21 = f2 - f12;
@@ -50,11 +53,57 @@ fn loglik_row(f12: f64, f1: f64, f2: f64, n: f64) -> Option<f64> {
     }
 
     let ll = term(o11, e11) + term(o12, e12) + term(o21, e21) + term(o22, e22);
-    if o11 < e11 {
-        Some(-ll * 2.0)
-    } else {
-        Some(ll * 2.0)
+    if o11 < e11 { -ll * 2.0 } else { ll * 2.0 }
+}
+
+// Fisher's exact test, as collostruction strength: -log10 of the one-tailed p,
+// negated when f12 falls short of what independence predicts.
+
+#[polars_expr(output_type=Float64)]
+fn py_fisher(inputs: &[Series]) -> PolarsResult<Series> {
+    map_counts(inputs, fisher_row)
+}
+
+fn fisher_row(f12: f64, f1: f64, f2: f64, n: f64) -> f64 {
+    fn ln_fact(x: f64) -> f64 {
+        ln_gamma(x + 1.0)
     }
+    // f12 + rest is the fourth cell of the table.
+    let rest = n - f1 - f2;
+    // ln P(X = f12), X hypergeometric given the margins.
+    let ln_p12 = ln_fact(f1) + ln_fact(n - f1) + ln_fact(f2) + ln_fact(n - f2)
+        - ln_fact(n)
+        - ln_fact(f12)
+        - ln_fact(f1 - f12)
+        - ln_fact(f2 - f12)
+        - ln_fact(rest + f12);
+
+    // Sum the tail away from the expected count in multiples of P(X = f12),
+    // so a p below the smallest f64 still has a finite logarithm. Past the
+    // mode the terms only shrink, so stop once they no longer register.
+    let attracted = f12 >= f1 * f2 / n;
+    let (low, high) = ((f1 + f2 - n).max(0.0), f1.min(f2));
+    let (mut k, mut term, mut sum) = (f12, 1.0, 1.0);
+    loop {
+        if attracted && k < high {
+            term *= (f1 - k) * (f2 - k) / ((k + 1.0) * (rest + k + 1.0));
+            k += 1.0;
+        } else if !attracted && k > low {
+            term *= k * (rest + k) / ((f1 - k + 1.0) * (f2 - k + 1.0));
+            k -= 1.0;
+        } else {
+            break;
+        }
+        sum += term;
+        if term < sum * f64::EPSILON {
+            break;
+        }
+    }
+    // Rounding can put a p of 1 a hair above it; and 0.0 - x, unlike -x,
+    // turns a p of exactly 1 into 0.0 rather than -0.0.
+    let ln_p = (ln_p12 + sum.ln()).min(0.0);
+    let strength = (0.0 - ln_p) / LN_10;
+    if attracted { strength } else { -strength }
 }
 
 fn get_f64_chunked_array(series: &Series) -> PolarsResult<Float64Chunked> {

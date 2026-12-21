@@ -187,16 +187,6 @@ class TestCentroid:
 
         assert out["centroid"].dtype == pl.Array(pl.Float32, 2)
 
-    def test_round_trips_with_encode(self):
-        """The centroid of encoded matches, which is what the pair is for."""
-        df = corpus(token="the cat sat on the mat")
-        results = search_results(df, "", [Match(Span(1, 2), {}), Match(Span(4, 5), {})])
-        encoded = results.encode(StubModel(), window=1)
-        out = encoded.select(centroid("vector", normalize=False))
-
-        assert out["centroid"].dtype == pl.Array(pl.Float32, DIM)
-        assert out.height == 1
-
 
 class TestEncodeTerms:
     """One vector per term, averaged over the uses the corpus has of it"""

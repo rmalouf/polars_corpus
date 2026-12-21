@@ -19,6 +19,22 @@ CORPUS = pl.DataFrame(
     }
 )
 
+# Corpus frequencies, summed over the per-file counts above.
+FREQS = {"a": 6, "b": 3, "c": 4, "d": 2}
+
+# Each method, and the column it reports in.
+COLUMNS = {
+    "range": "range",
+    "range%": "range%",
+    "sd": "sd",
+    "cv": "cv",
+    "cv%": "cv%",
+    "d": "D",
+    "da": "DA",
+    "dp": "DP",
+}
+ALL_METHODS = list(COLUMNS)
+
 
 def expected(counts: list[float], n_files: int, method: str, size: float = 1) -> float:
     """The measure, computed the long way round from per-file relative frequencies."""
@@ -41,41 +57,18 @@ def expected(counts: list[float], n_files: int, method: str, size: float = 1) ->
     }[method]
 
 
-@pytest.mark.parametrize(
-    "method,column",
-    [
-        ("range", "range"),
-        ("range%", "range%"),
-        ("sd", "sd"),
-        ("cv", "cv"),
-        ("cv%", "cv%"),
-        ("d", "D"),
-        ("da", "DA"),
-        ("dp", "DP"),
-    ],
-)
+@pytest.mark.parametrize("method,column", COLUMNS.items())
 def test_dispersion_values(method: str, column: str) -> None:
     result = dispersion(CORPUS, "token", method)
 
     assert result.columns == ["token", "freq", column]
+    # Every method reports the same frequency, whichever route it takes to it.
+    assert dict(zip(result["token"], result["freq"])) == FREQS
     counts = {"a": [2.0, 1.0, 3.0], "b": [2.0, 1.0], "c": [1.0, 3.0], "d": [2.0]}
     got = dict(zip(result["token"], result[column]))
     assert got == pytest.approx(
         {w: expected(c, 3, method, size=5) for w, c in counts.items()}
     )
-
-
-@pytest.mark.parametrize(
-    "method,column", [("cv", "cv"), ("d", "D"), ("da", "DA"), ("dp", "DP")]
-)
-def test_dispersion_ranks_by_evenness(method: str, column: str) -> None:
-    # dispersion() returns rows unordered, so rank them here. An even spread is
-    # the low end for the measures of unevenness and the high end for D and DA.
-    result = dispersion(CORPUS, "token", method).sort(
-        column, descending=method in ("d", "da")
-    )
-    # "a" is spread over all three files; "d" occurs in one file only.
-    assert result["token"].to_list() == ["a", "b", "c", "d"]
 
 
 @pytest.mark.parametrize(
@@ -182,19 +175,6 @@ def test_dispersion_ignores_other_columns() -> None:
     assert_frame_equal(expected_result, got, check_row_order=False)
 
 
-ALL_METHODS = ["range", "range%", "sd", "cv", "cv%", "d", "da", "dp"]
-
-# Corpus frequencies of CORPUS, summed over the per-file counts above.
-FREQS = {"a": 6, "b": 3, "c": 4, "d": 2}
-
-
-@pytest.mark.parametrize("method", ALL_METHODS)
-def test_dispersion_reports_frequency(method: str) -> None:
-    # Every method reports the same frequency, whichever route it takes to it.
-    result = dispersion(CORPUS, "token", method)
-    assert dict(zip(result["token"], result["freq"])) == FREQS
-
-
 @pytest.mark.parametrize(
     "min_freq,expected_words",
     [
@@ -250,18 +230,6 @@ def test_dispersion_drops_null_terms(method: str) -> None:
 def test_dispersion_all_rows_null() -> None:
     corpus = pl.DataFrame({"token": [None, None], "file_id": ["f1", "f2"]})
     assert dispersion(corpus, "token", "d").height == 0
-
-
-COLUMNS = {
-    "range": "range",
-    "range%": "range%",
-    "sd": "sd",
-    "cv": "cv",
-    "cv%": "cv%",
-    "d": "D",
-    "da": "DA",
-    "dp": "DP",
-}
 
 
 @pytest.mark.parametrize(

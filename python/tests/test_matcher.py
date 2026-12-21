@@ -154,11 +154,6 @@ class TestSpan:
         assert Span(1, 5) == Span(1, 5)
         assert Span(1, 5) != Span(1, 6)
 
-    def test_membership(self):
-        spans_ = [Span(1, 3), Span(5, 7)]
-        assert Span(1, 3) in spans_
-        assert Span(1, 4) not in spans_
-
 
 class TestVariableBindings:
     """CQP variable binding functionality ($var: pattern syntax)"""

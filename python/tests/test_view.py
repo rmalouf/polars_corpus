@@ -147,13 +147,14 @@ class TestSort:
 
         assert widget.df["token"].to_list() == [["dog"], ["cat"]]
 
-    def test_left_context_sorts_from_the_match_outwards(self, results):
-        widget = ConcordanceWidget(results.concordance("token", window=3, as_str=False))
+    def test_left_context_sorts_from_the_match_outwards(self, conc):
+        widget = ConcordanceWidget(conc)
         widget.widget.sort_column = "left"
+        widget.widget.sort_descending = True
 
-        # "... the cat" before "... the dog" -- read right to left, they only
-        # differ at the token next to the match.
-        assert [row[-1] for row in widget.df["token_left_context"]] == ["the", "the"]
+        # Read outwards, "the" sorts before "the . )". Read left to right it
+        # would sort after ") . the", and the descending order would flip.
+        assert widget.df["token"].to_list() == [["dog"], ["cat"]]
 
     def test_clearing_restores_the_original_order(self, conc):
         widget = ConcordanceWidget(conc)

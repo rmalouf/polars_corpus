@@ -15,6 +15,7 @@ Counts held in four columns of their own go in as
 ::: polars_corpus.assoc.bic
 ::: polars_corpus.assoc.chisq
 ::: polars_corpus.assoc.crosstab
+::: polars_corpus.assoc.fisher
 ::: polars_corpus.assoc.logdice
 ::: polars_corpus.assoc.loglik
 ::: polars_corpus.assoc.logratio

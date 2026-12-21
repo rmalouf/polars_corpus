@@ -62,8 +62,11 @@ pages.
    word as `x` and the corpus part (or the windows) as `y`. Windows are symmetric,
    asymmetric (`window=(5, 0)`), or run to the edges of the chunk holding the
    match (`chunk_column`), which is how a span stops at a sentence boundary.
+   A `slot` counts the words a `$name:` variable bound instead: simple
+   collexeme analysis.
 5. **Association measures** — PMI, MI3, log-dice, t-score, z-score,
-   log-likelihood, chi-squared, minimum sensitivity, Kilgarriff's simple maths,
+   log-likelihood, Fisher's exact test, chi-squared, minimum sensitivity,
+   Kilgarriff's simple maths,
    Welch's t-test, plus the keyness effect sizes the field reports beside a
    significance score: log ratio, %DIFF, the odds ratio, Bayes-factor BIC.
    Each is an expression reading a `freqs` struct (`plc.loglik()`), named for
@@ -123,6 +126,10 @@ Decisions already made, recorded here so they are not re-proposed as gaps.
   nothing reads dependency arcs; annotating for them is a separate project.
 - **A `colligations()` function.** `collocations(expr=...)` over `pos`, or over
   a struct of token and tag, already is it.
+- **A `collexemes()` function.** Simple collexeme analysis is
+  `collocations(slot=...)`; distinctive and co-varying collexeme analysis are
+  `keywords` and `crosstab` over concordances, whose binding columns hold the
+  slot fillers.
 - **Collocation networks.** Clustering the collocate space -- spectral, most
   likely -- is the direction worth trying instead.
 - **Stopword lists.** A judgement about which words carry no meaning, made once

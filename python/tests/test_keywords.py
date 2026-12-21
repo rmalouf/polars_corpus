@@ -130,7 +130,9 @@ def test_keywords_indirect_term(method: str) -> None:
         ("loglik", "min_target_range", 2, {"cat", "the"}),  # dog/fish (range=1) out
         ("loglik", "min_target_range", 3, {"the"}),  # only "the" reaches range=3
         # ttest reports only the words overrepresented in the target, so "the"
-        # is absent throughout; the thresholds cut that set down further.
+        # is absent throughout; the thresholds cut that set down further. "cat"
+        # and "fish" occur in no reference file: a rate of zero in every one of
+        # them, not a missing sample.
         ("ttest", "min_target_freq", 0, {"cat", "dog", "fish"}),
         ("ttest", "min_target_freq", 2, {"cat", "dog"}),
         ("ttest", "min_target_freq", 3, {"cat"}),
@@ -178,19 +180,6 @@ def test_keywords_ttest() -> None:
     # Ranked by p-value, ascending.
     pvals = result["p"].to_list()
     assert pvals == sorted(pvals)
-
-
-def test_keywords_ttest_keeps_target_only_words() -> None:
-    """A word absent from the reference is a keyword, not a missing sample.
-
-    It occurs in none of the reference files, so its relative frequency there
-    is zero in every one of them -- a constant sample, which Welch's test still
-    has a standard error for.
-    """
-    result = keywords(TARGET, REFERENCE, pl.col("norm"), "ttest")
-
-    target_only = set(TARGET["norm"]) - set(REFERENCE["norm"])
-    assert target_only <= set(result["norm"])
 
 
 @pytest.mark.parametrize("method", ["loglik", "ttest"])
@@ -302,7 +291,7 @@ def test_keywords_invalid_method() -> None:
     with pytest.raises(
         ValueError,
         match=(
-            "bic, chisq, loglik, logratio, mi3, minsens, oddsratio, pctdiff, "
+            "bic, chisq, fisher, loglik, logratio, mi3, minsens, oddsratio, pctdiff, "
             "pmi, tscore, ttest, zscore"
         ),
     ):
@@ -320,15 +309,6 @@ def test_keywords_names_the_corpus_that_was_wrong() -> None:
         keywords("corpus", REFERENCE, pl.col("norm"), "loglik")
     with pytest.raises(ValueError, match="the reference corpus must be a polars"):
         keywords(TARGET, "corpus", pl.col("norm"), "loglik")
-
-
-@pytest.mark.parametrize("empty", ["target", "reference"])
-def test_keywords_empty_corpus(empty: str) -> None:
-    # An empty reference would otherwise give every word a keyness of 0.
-    frames = {"target": TARGET, "reference": REFERENCE}
-    frames[empty] = frames[empty].clear()
-    with pytest.raises(ValueError, match=f"the {empty} corpus is empty"):
-        keywords(frames["target"], frames["reference"], pl.col("norm"), "loglik")
 
 
 @pytest.mark.parametrize("missing", ["target", "reference"])

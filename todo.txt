@@ -1,0 +1,4 @@
+-> add a relative freq method for plc.keywords
+-> example of keyword filtering by part of speech
+-> spacy examples
+-> pybiber

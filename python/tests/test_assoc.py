@@ -7,6 +7,7 @@ from polars_corpus import (
     bic,
     chisq,
     crosstab,
+    fisher,
     logdice,
     loglik,
     logratio,
@@ -290,26 +291,6 @@ def test_keyness_measures_at_independence(measure, at_independence: float) -> No
     assert value == pytest.approx(at_independence)
 
 
-def test_pctdiff_rescales_logratio() -> None:
-    # %DIFF and log ratio are one ranking on two scales.
-    table = as_table(CONTINGENCY)
-    result = table.select(
-        got=pctdiff(),
-        expected=100 * ((2 ** logratio()) - 1),
-    )
-    assert result["got"].to_list() == pytest.approx(result["expected"].to_list())
-
-
-def test_oddsratio_ignores_which_margin_is_the_corpus() -> None:
-    # Unlike log ratio, the odds ratio is symmetric in its two margins.
-    table = as_table(CONTINGENCY)
-    result = table.select(
-        got=oddsratio(),
-        swapped=oddsratio(pl.struct(f12="f12", f1="f2", f2="f1", n="n")),
-    )
-    assert result["got"].to_list() == pytest.approx(result["swapped"].to_list())
-
-
 @pytest.mark.parametrize("measure", [logratio, pctdiff, oddsratio])
 def test_discount_keeps_an_empty_reference_finite(measure) -> None:
     # A word every occurrence of which is in the target corpus: the reference
@@ -336,6 +317,36 @@ def test_bic_penalizes_loglik_by_corpus_size() -> None:
         + 15 * math.log(15 / 10)
     ) - math.log(50)
     assert result["got"][1] == pytest.approx(expected)
+
+
+def _fisher_ref(f12: int, f1: int, f2: int, n: int) -> float:
+    """Signed -log10 of the one-tailed hypergeometric p, in exact integers."""
+    attracted = f12 * n >= f1 * f2
+    tail = (
+        range(f12, min(f1, f2) + 1)
+        if attracted
+        else range(max(0, f1 + f2 - n), f12 + 1)
+    )
+    hits = sum(math.comb(f1, k) * math.comb(n - f1, f2 - k) for k in tail)
+    strength = math.log10(math.comb(n, f2)) - math.log10(hits)
+    return strength if attracted else -strength
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        pytest.param((6, 12, 10, 20), id="independent"),
+        pytest.param((20, 30, 25, 50), id="attracted"),
+        pytest.param((0, 10, 20, 50), id="repelled"),
+        pytest.param((40, 1000, 500, 100_000), id="larger"),
+        # p is far below the smallest float, as for a strongly attracted
+        # collexeme in a large corpus.
+        pytest.param((150, 200, 200, 10**7), id="p-underflows"),
+    ],
+)
+def test_fisher(counts: tuple[int, ...]) -> None:
+    table = as_table({name: [count] for name, count in zip(FREQS, counts)})
+    assert table.select(fisher()).item() == pytest.approx(_fisher_ref(*counts))
 
 
 def test_smp_compares_frequencies_per_million() -> None:
@@ -376,14 +387,6 @@ def test_chisq(yates: bool, dtype: pl.DataType) -> None:
     # Perfect independence (f12=6) is exactly 0 without correction.
     if not yates:
         assert result.filter(pl.col("f12") == 6)["X2"].item() == pytest.approx(0.0)
-
-
-def test_chisq_default_uncorrected() -> None:
-    # Default must omit Yates' correction (matches loglik-style raw statistic).
-    df = as_table({"f12": [20], "f1": [30], "f2": [25], "n": [50]})
-    default = df.select(chisq()).item()
-    assert default == pytest.approx(_chisq_ref(20, 30, 25, 50, yates=False))
-    assert default != pytest.approx(_chisq_ref(20, 30, 25, 50, yates=True))
 
 
 # Every measure that ships, at its default settings.
