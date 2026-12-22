@@ -57,7 +57,7 @@ corpus.corpus.search("america").concordance("token", window=2)
 
 - [Word frequencies](notebooks/frequencies.ipynb)
 - [Concordances](notebooks/concordance.ipynb)
-- [Collocations](notebooks/collocation.ipynb)
+- [Collocations](notebooks/collocations.ipynb)
 - [Keyword analysis](notebooks/keywords.ipynb)
 - [Dispersion](notebooks/dispersion.ipynb)
 - [Vocabulary](notebooks/vocabulary.ipynb)

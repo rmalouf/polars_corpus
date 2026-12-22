@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fisher`, Fisher's exact test as signed collostruction strength
   (-log10 of the one-tailed p), finite even where p underflows. `keywords` and
   `collocations` offer it by name.
+- `read_text_corpus`, `scan_text_corpus`, `read_wlp_corpus` and
+  `scan_wlp_corpus` accept a single path as well as an iterable of paths.
 
 ### Changed
 
