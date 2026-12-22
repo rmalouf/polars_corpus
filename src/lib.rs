@@ -14,7 +14,8 @@ use pyo3_polars::PolarsAllocator;
 #[global_allocator]
 static ALLOC: PolarsAllocator = PolarsAllocator::new();
 
-#[pymodule]
+// Free-threaded Python is unsupported: importing there turns the GIL back on.
+#[pymodule(gil_used = true)]
 fn _internal(py: Python, m: &Bound<PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add(

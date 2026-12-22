@@ -99,11 +99,14 @@ jobs:
           - {os: ubuntu-latest, wheel: Linux-x86_64, python-version: '3.12'}
           - {os: ubuntu-latest, wheel: Linux-x86_64, python-version: '3.13'}
           - {os: ubuntu-latest, wheel: Linux-x86_64, python-version: '3.14'}
+          - {os: ubuntu-latest, wheel: Linux-x86_64, python-version: '3.15'}
           - {os: ubuntu-latest, wheel: Linux-x86_64, python-version: '3.11', polars: '1.36.*'}
           - {os: ubuntu-latest, wheel: Linux-x86_64, python-version: '3.12', polars: '1.36.*'}
           - {os: ubuntu-latest, wheel: Linux-x86_64, python-version: '3.13', polars: '1.36.*'}
           - {os: ubuntu-latest, wheel: Linux-x86_64, python-version: '3.14', polars: '1.36.*'}
-          - {os: macos-latest, wheel: macOS-aarch64, python-version: '3.14'}
+          # Polars 1.x is broken on Python 3.15: Series methods return None.
+          - {os: ubuntu-latest, wheel: Linux-x86_64, python-version: '3.15', polars: '2.0.*'}
+          - {os: macos-latest, wheel: macOS-aarch64, python-version: '3.15'}
     env:
       UV_PYTHON: ${{ matrix.python-version }}
     steps:

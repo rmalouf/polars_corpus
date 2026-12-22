@@ -16,8 +16,7 @@ pyrefly check python/polars_corpus/
 pytest                             # Python changes need no rebuild
 make develop                       # Rebuild after Rust changes (required); ~1s
 make develop-release               # Same, release profile (benchmarking)
-make grid                          # Test 3.11-3.14 x oldest/newest polars
-make freethreaded                  # Test on 3.15t (slow; not in CI)
+make grid                          # Test 3.11-3.15 x oldest/newest polars
 make build                         # Distribution wheels (slow: full LTO)
 make docs                          # Build the user guide
 ```

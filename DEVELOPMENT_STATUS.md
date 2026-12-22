@@ -223,7 +223,7 @@ don't have, so the writing entries rank with the code ones.
 
 ## Dependencies
 
-- **Runtime:** polars (1.36 through 2.0), lark, nltk, anywidget; versions in
+- **Runtime:** polars (1.36 through 2.0; at least 2.0 on Python 3.15), lark, nltk, anywidget; versions in
   `pyproject.toml`
 - **Build:** maturin, pyo3, pyo3-polars; the Rust side (polars, statrs,
   itertools) is pinned in `Cargo.toml`. pyo3 is held at exactly 0.29.2:
@@ -236,9 +236,9 @@ don't have, so the writing entries rank with the code ones.
 
 - Build and test commands, and why the venv sits outside the source tree, are
   in AGENTS.md.
-- CI (`.github/workflows/`) runs on every push to main and every PR: `test.yml`
-  lints (cargo fmt, clippy, ruff) and runs pytest on 3.11 through 3.14, Linux
-  plus one macOS job to guard the arm64 build; `docs.yml` builds the site and
+- CI (`.github/workflows/`): `test.yml` runs on every push to main and
+  every PR, linting (cargo fmt, clippy, ruff) and running pytest on 3.15 on
+  Linux. `docs.yml` test-builds the site on PRs that touch it, and
   `docs-deploy.yml` publishes it by hand. `release.yml` runs on a `v*` tag:
   it checks the tag against `Cargo.toml`, builds wheels and an sdist, tests the
   wheels across Python and polars versions, publishes to PyPI by Trusted
@@ -251,7 +251,7 @@ don't have, so the writing entries rank with the code ones.
   Its guest is NixOS, which cannot exec the dynamically linked binaries PyPI
   ships, so Python is nixpkgs' 3.13, ruff is nixpkgs' too, and the `examples`
   extra is left out: numpy finds no libstdc++ there, and the plotting tests
-  skip. `make grid` covers 3.11 through 3.14, and the plotting, before a
+  skip. `make grid` covers 3.11 through 3.15, and the plotting, before a
   release. `docs.yml` is manual-only while GitHub Pages serves the site.
 - The Simple query language compiles straight to CQP with no intermediate AST:
   `simple_to_cqp()` emits a CQP string that the matcher behind `search_cqp()`

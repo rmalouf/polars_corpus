@@ -3,15 +3,6 @@
 name: Documentation
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'docs/**'
-      - 'mkdocs.yml'
-      - 'pyproject.toml'
-      - 'python/polars_corpus/**'
-      - '.github/workflows/docs.yml'
   pull_request:
     paths:
       - 'docs/**'

@@ -40,12 +40,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `logratio`, `pctdiff` and `oddsratio`, with the windows as the target corpus.
 - A table with a negative cell gives null from every measure, and `keywords`
   and `collocations` sort null scores last.
+- Python 3.15 requires Polars 2.0 or later, as Polars 1.x does not work there.
 
 ### Removed
 
 - The `.corpus` measure methods on expressions: `pl.col("freqs").corpus.loglik()`
   is now `plc.loglik()`.
 - `keywords(k=...)`: pass `method=plc.smp(k=...)` instead.
+- Support for free-threaded Python. Importing the package there turns the GIL
+  back on.
 
 ### Fixed
 

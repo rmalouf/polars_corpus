@@ -18,7 +18,6 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
-    "Programming Language :: Python :: Free Threading :: 2 - Beta",
     "Topic :: Scientific/Engineering :: Information Analysis",
     "Topic :: Text Processing",
     "Topic :: Text Processing :: General",
@@ -33,7 +32,9 @@ readme = "README.md"
 license = "MIT"
 # minimum polars version is also hard-coded in Makefile and .github/workflows/release.yml
 dependencies = [
-    "polars>=1.36",
+    "polars>=1.36; python_version < '3.15'",
+    # Polars 1.x is broken on Python 3.15: Series methods return None.
+    "polars>=2.0; python_version >= '3.15'",
     "lark>=1.2",
     "nltk>=3.9",
     "anywidget>=0.9",
